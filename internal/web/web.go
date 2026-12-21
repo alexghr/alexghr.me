@@ -116,6 +116,7 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 	mux.HandleFunc("GET /robots.txt", h.serveRobots)
 	mux.HandleFunc("GET /asset/{hash}/{path...}", h.serveAsset)
 
+	mux.HandleFunc("GET /sitemap.xml", h.serverSitemap)
 	mux.HandleFunc("GET /feed", h.serveFeed)
 	mux.Handle("GET /feed/{$}", http.RedirectHandler("/feed", http.StatusPermanentRedirect))
 	mux.Handle("GET /rss.xml", http.RedirectHandler("/feed", http.StatusPermanentRedirect))
@@ -169,10 +170,11 @@ func (h handler) serveIndex(w http.ResponseWriter, r *http.Request) {
 
 func (h handler) serveRobots(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-type", "text/plain; charset=utf-8")
-	io.WriteString(w, `User-agent: *
+	io.WriteString(w, fmt.Sprintf(`User-agent: *
+Sitemap: %s
 Disallow: /api/
 Disallow: /admin
-`)
+`, h.publicURL.JoinPath("/sitemap.xml").String()))
 }
 
 func (h handler) redirect(w http.ResponseWriter, r *http.Request) {
