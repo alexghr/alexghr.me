@@ -11,7 +11,16 @@ buildGoModule rec {
   inherit version;
 
   pname = "server";
-  src = lib.cleanSource ../.;
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../VERSION
+      ../go.mod
+      ../go.sum
+      ../cmd
+      ../internal
+    ];
+  };
   vendorHash = "sha256-+8heh8pbfRG7or7rsjvC2suwNYSDEW9fkYoNpmsobu0=";
   env.CGO_ENABLED = "1";
   ldflags = [
