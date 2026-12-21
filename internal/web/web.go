@@ -102,11 +102,14 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 	mux.Handle("/static/", http.StripPrefix("/static/", static))
 
 	mux.HandleFunc("GET /{$}", h.serveIndex)
+	mux.HandleFunc("GET /blog", redirectWithTrailingSlash)
 	mux.HandleFunc("GET /blog/{$}", h.servePosts)
 
+	mux.HandleFunc("GET /blog/{slug}", redirectWithTrailingSlash)
 	mux.Handle("GET /blog/{slug}/{$}", h.servePost(true))
 	mux.Handle("GET /blog/{slug}/assets/{path...}", h.servePostAsset(true))
 
+	mux.Handle("GET /draft/blog/{slug}", basicAuth(http.HandlerFunc(redirectWithTrailingSlash), "draft", "", draftPasswordBytes))
 	mux.Handle("GET /draft/blog/{slug}/{$}", basicAuth(h.servePost(false), "draft", "", draftPasswordBytes))
 	mux.Handle("GET /draft/blog/{slug}/assets/{path...}", basicAuth(h.servePostAsset(false), "draft", "", draftPasswordBytes))
 
@@ -132,6 +135,19 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 		result = securityHeaders(result)
 	}
 	return result, nil
+}
+
+func redirectWithTrailingSlash(w http.ResponseWriter, r *http.Request) {
+	target := url.URL{
+		Path:     r.URL.Path + "/",
+		RawQuery: r.URL.RawQuery,
+	}
+
+	if r.URL.RawPath != "" {
+		target.RawPath = r.URL.RawPath + "/"
+	}
+
+	http.Redirect(w, r, target.String(), http.StatusPermanentRedirect)
 }
 
 func (h handler) serveIndex(w http.ResponseWriter, r *http.Request) {

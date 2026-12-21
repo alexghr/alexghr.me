@@ -68,10 +68,18 @@ func TestRedirects(t *testing.T) {
 		}
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	draftPassword := "test"
+	draftPasswordHash, err := HashPassword([]byte(draftPassword))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	h, err := NewHTTPHandler(store, logger, HandlerOptions{
 		RateLimitBurst:  100,
 		RateLimitRefill: 1,
 		PublicURL:       "https://www.alexghr.me/",
+		DraftPassword:   draftPasswordHash,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +112,15 @@ func TestRedirects(t *testing.T) {
 		{"admin route", "GET", "/admin/", 401, ""},
 		{"/feed/ to /feed", "GET", "/feed/", 308, "/feed"},
 		{"/rss.xml to /feed", "GET", "/rss.xml", 308, "/feed"},
+		{"blog trailing slash", "GET", "/blog", 308, "/blog/"},
+		{"blog trailing slash query", "GET", "/blog?page=2", 308, "/blog/?page=2"},
+		{"blog trailing slash head", "HEAD", "/blog", 308, "/blog/"},
+		{"post trailing slash", "GET", "/blog/existing", 308, "/blog/existing/"},
+		{"post trailing slash query", "GET", "/blog/existing?utm=a%2Fb", 308, "/blog/existing/?utm=a%2Fb"},
+		{"post trailing slash head", "HEAD", "/blog/existing", 308, "/blog/existing/"},
+		{"draft post trailing slash requires auth", "GET", "/draft/blog/draft", 401, ""},
+		{"bad blog path", "GET", "/blog/..%2fadmin", 308, "/blog/..%2fadmin/"},
+		{"blog path with slash", "GET", "/blog/foo%2fbar", 308, "/blog/foo%2fbar/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
@@ -120,6 +137,33 @@ func TestRedirects(t *testing.T) {
 			}
 		})
 	}
+
+	// authenticated requests
+	for _, tc := range []struct {
+		name, method, url string
+		status            int
+		location          string
+	}{
+		{"draft post trailing slash", "GET", "/draft/blog/draft", 308, "/draft/blog/draft/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.url, nil)
+			req.SetBasicAuth("test", draftPassword)
+			h.ServeHTTP(rr, req)
+			if rr.Code != tc.status || rr.Header().Get("Location") != tc.location {
+				t.Fatalf("got HTTP %d Location=%q; want HTTP %d Location=%q",
+					rr.Code, rr.Header().Get("Location"), tc.status, tc.location)
+			}
+			if tc.method == http.MethodHead && rr.Body.Len() != 0 {
+				t.Fatal("HEAD response contains a body")
+			}
+			if tc.status == http.StatusMethodNotAllowed && rr.Header().Get("Allow") != "GET, HEAD" {
+				t.Fatalf("unexpected Allow header: %q", rr.Header().Get("Allow"))
+			}
+		})
+	}
+
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
