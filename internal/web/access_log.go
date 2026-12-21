@@ -134,18 +134,17 @@ func optionalString(value string) *string {
 }
 
 func isInterestingPage(r *http.Request) bool {
-	path := r.URL.Path
-	if path == "/rss.xml" || path == "/robots.txt" || path == "/favicon.ico" {
+	if slices.Contains([]string{"/rss.xml", "/feed", "/feed/", "/sitemap.xml", "/robots.txt", "/favicon.ico"}, r.URL.Path) {
 		return false
 	}
 
 	for _, prefix := range []string{"/static", "/asset", "/assets", "/api", "/admin", "/draft"} {
-		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+		if r.URL.Path == prefix || strings.HasPrefix(r.URL.Path, prefix+"/") {
 			return false
 		}
 	}
 
-	parts := strings.Split(strings.Trim(path, "/"), "/")
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	return slices.Index(parts, "assets") == -1
 }
 

@@ -112,7 +112,11 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 
 	mux.HandleFunc("GET /robots.txt", h.serveRobots)
 	mux.HandleFunc("GET /asset/{hash}/{path...}", h.serveAsset)
-	mux.HandleFunc("GET /rss.xml", h.serverRSS)
+
+	mux.HandleFunc("GET /feed", h.serveFeed)
+	mux.Handle("GET /feed/{$}", http.RedirectHandler("/feed", http.StatusPermanentRedirect))
+	mux.Handle("GET /rss.xml", http.RedirectHandler("/feed", http.StatusPermanentRedirect))
+
 	if options.Debug {
 		mux.HandleFunc("GET /api/reload", h.notifyReload)
 	}

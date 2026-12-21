@@ -31,7 +31,7 @@ type rssItem struct {
 
 const rssItemPage = 5
 
-func (h handler) serverRSS(w http.ResponseWriter, r *http.Request) {
+func (h handler) serveFeed(w http.ResponseWriter, r *http.Request) {
 	posts, err := h.store.ListPosts(r.Context(), state.ListPostsOptions{Status: state.PostStatusPublished, Limit: rssItemPage})
 	if err != nil {
 		h.requestLogger(r).ErrorContext(r.Context(), "error generating RSS feed", "error", err)

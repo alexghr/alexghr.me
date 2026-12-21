@@ -102,6 +102,8 @@ func TestRedirects(t *testing.T) {
 		{"unsupported method", "POST", "/temporary", 405, ""},
 		{"static route", "GET", "/static/favicon.svg", 200, ""},
 		{"admin route", "GET", "/admin/", 401, ""},
+		{"/feed/ to /feed", "GET", "/feed/", 308, "/feed"},
+		{"/rss.xml to /feed", "GET", "/rss.xml", 308, "/feed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
