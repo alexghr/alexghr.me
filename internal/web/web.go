@@ -33,9 +33,10 @@ type handler struct {
 }
 
 type model struct {
-	InstanceID  string
-	Debug       bool
-	CurrentPage string
+	InstanceID   string
+	Debug        bool
+	CurrentPage  string
+	CanonicalURL string
 }
 
 type HandlerOptions struct {
@@ -160,7 +161,12 @@ func (h handler) serveIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m := model{InstanceID: h.id, Debug: h.debug, CurrentPage: "home"}
+	m := model{
+		InstanceID:   h.id,
+		Debug:        h.debug,
+		CurrentPage:  "home",
+		CanonicalURL: h.publicURL.JoinPath("/").String(),
+	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, "base", m); err != nil {

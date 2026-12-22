@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -26,11 +27,13 @@ type postsModel struct {
 
 type postModel struct {
 	model
-	Post        state.Post
-	Body        template.HTML
-	Head        template.HTML
-	PublishedAt string
-	UpdatedAt   string
+	Post          state.Post
+	Body          template.HTML
+	Head          template.HTML
+	PublishedAt   string
+	UpdatedAt     string
+	PublishedTime string
+	ModifiedTime  string
 }
 
 func (h handler) servePosts(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +63,22 @@ func (h handler) servePosts(w http.ResponseWriter, r *http.Request) {
 		h.renderNotFound(w, r)
 		return
 	}
-	pageModel := postsModel{model: model{InstanceID: h.id, Debug: h.debug, CurrentPage: "blog"}, Posts: posts, Page: page}
+	canonical := h.publicURL.JoinPath("/blog/")
+	if page > 1 {
+		q := canonical.Query()
+		q.Set("page", strconv.Itoa(page))
+		canonical.RawQuery = q.Encode()
+	}
+	pageModel := postsModel{
+		model: model{
+			InstanceID:   h.id,
+			Debug:        h.debug,
+			CurrentPage:  "blog",
+			CanonicalURL: canonical.String(),
+		},
+		Posts: posts,
+		Page:  page,
+	}
 	if page > 1 {
 		pageModel.Previous = page - 1
 	}
@@ -99,23 +117,37 @@ func (h handler) servePost(onlyPublic bool) http.Handler {
 		}
 
 		var publishedAt, updatedAt string
+		var publishedTime, modifiedTime string
 
 		if !post.PublishedAt.IsZero() {
 			publishedAt = post.PublishedAt.Format(time.DateOnly)
+			publishedTime = post.PublishedAt.UTC().Format(time.RFC3339)
 		}
 
-		// 24hr grace period for edits 😅
-		if !post.UpdatedAt.IsZero() && post.UpdatedAt.Sub(post.PublishedAt) > 24*time.Hour {
-			updatedAt = post.UpdatedAt.Format(time.DateOnly)
+		if !post.UpdatedAt.IsZero() {
+			modifiedTime = post.UpdatedAt.UTC().Format(time.RFC3339)
+			// 24hr grace period for edits 😅
+			if post.UpdatedAt.Sub(post.PublishedAt) > 24*time.Hour {
+				updatedAt = post.UpdatedAt.Format(time.DateOnly)
+			}
 		}
+
+		canonical := h.publicURL.JoinPath("/blog/" + url.PathEscape(post.Slug) + "/").String()
 
 		h.renderPostPage(w, r, "post", postModel{
-			model:       model{InstanceID: h.id, Debug: h.debug, CurrentPage: "post"},
-			Post:        post,
-			Body:        tpl.Body,
-			Head:        tpl.Head,
-			PublishedAt: publishedAt,
-			UpdatedAt:   updatedAt,
+			model: model{
+				InstanceID:   h.id,
+				Debug:        h.debug,
+				CurrentPage:  "post",
+				CanonicalURL: canonical,
+			},
+			Post:          post,
+			Body:          tpl.Body,
+			Head:          tpl.Head,
+			PublishedAt:   publishedAt,
+			UpdatedAt:     updatedAt,
+			PublishedTime: publishedTime,
+			ModifiedTime:  modifiedTime,
 		})
 	})
 }

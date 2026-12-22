@@ -1,6 +1,18 @@
 {{define "title"}}<title>{{.Post.Title}} — Alex Gherghisan</title>{{end}}
-{{define "description"}}<meta name="description" content="{{.Post.Description}}" />{{end}}
-{{define "canonical"}}<link rel="canonical" href="https://www.alexghr.me/blog/{{.Post.Slug}}/" />{{end}}
+{{define "description"}}{{if .Post.Description}}<meta name="description" content="{{.Post.Description}}" />{{end}}{{end}}
+{{define "opengraph" -}}
+    <meta property="og:type" content="article" />
+    <meta property="og:title" content="{{.Post.Title}}" />
+    {{- if .Post.Description}}
+    <meta property="og:description" content="{{.Post.Description}}" />
+    {{- end}}
+    {{- if .PublishedTime}}
+    <meta property="article:published_time" content="{{.PublishedTime}}" />
+    {{- end}}
+    {{- if .ModifiedTime}}
+    <meta property="article:modified_time" content="{{.ModifiedTime}}" />
+    {{- end}}
+{{- end}}
 {{define "main"}}
 <article>
   <header>

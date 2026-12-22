@@ -8,12 +8,20 @@
     <link rel="stylesheet" href="/static/reset.css" />
     <link rel="stylesheet" href="/static/main.css" />
 
-    {{block "canonical" .}}<link rel="canonical" href="https://www.alexghr.me/" />{{end}}
+    {{if .CanonicalURL}}<link rel="canonical" href="{{.CanonicalURL}}" />{{end}}
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
     <link rel="alternate" type="application/rss+xml" title="Alex Gherghisan" href="https://www.alexghr.me/feed" />
 
     {{block "title" .}}<title>Alex Gherghisan</title>{{end}}
     {{block "description" .}}<meta name="description" content="Alex Gherghisan, a software developer in London. Side projects in game development and developer tools." />{{end}}
+
+    <meta property="og:site_name" content="Alex Gherghisan" />
+    {{if .CanonicalURL}}<meta property="og:url" content="{{.CanonicalURL}}" />{{end}}
+    {{block "opengraph" . -}}
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Alex Gherghisan" />
+    <meta property="og:description" content="Alex Gherghisan, a software developer in London. Side projects in game development and developer tools." />
+    {{- end}}
 
     {{block "headEnd" .}}{{end}}
   </head>

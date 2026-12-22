@@ -1,6 +1,10 @@
 {{define "title"}}<title>Blog — Alex Gherghisan</title>{{end}}
 {{define "description"}}<meta name="description" content="Posts by Alex Gherghisan." />{{end}}
-{{define "canonical"}}<link rel="canonical" href="https://www.alexghr.me/blog/{{if gt .Page 1}}?page={{.Page}}{{end}}" />{{end}}
+{{define "opengraph" -}}
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Blog" />
+    <meta property="og:description" content="Posts by Alex Gherghisan." />
+{{- end}}
 
 {{define "main"}}
 <h1>Blog</h1>
