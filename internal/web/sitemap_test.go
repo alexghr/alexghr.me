@@ -70,7 +70,6 @@ func TestSitemapEmptyBlog(t *testing.T) {
 	_, h := setupSitemapTestHandler(t)
 	s := fetchSitemap(t, h)
 
-	homepageDate := time.Date(2026, time.October, 16, 0, 0, 0, 0, time.UTC)
 	if len(s.Links) != 2 {
 		t.Fatalf("got %d links, want 2: %+v", len(s.Links), s.Links)
 	}
@@ -173,7 +172,6 @@ func TestSitemapPosts(t *testing.T) {
 		byLoc[l.Location] = l.LastModified
 	}
 
-	homepageDate := time.Date(2026, time.October, 16, 0, 0, 0, 0, time.UTC)
 	want := map[string]*time.Time{
 		"https://www.alexghr.me/":                     &homepageDate,
 		"https://www.alexghr.me/blog/":                &updDate,

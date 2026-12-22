@@ -43,6 +43,8 @@ func (h handler) serverSitemap(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var homepageDate time.Time = time.Date(2026, time.December, 22, 10, 37, 0, 0, time.UTC)
+
 func generateSitemap(ctx context.Context, store *state.Store, root *url.URL) (sitemap, error) {
 	var s sitemap
 	urls := []link{}
@@ -51,8 +53,7 @@ func generateSitemap(ctx context.Context, store *state.Store, root *url.URL) (si
 		urls = append(urls, link{root.JoinPath(path).String(), lastMod})
 	}
 
-	homepageUpdate := time.Date(2026, time.December, 22, 10, 37, 0, 0, time.UTC)
-	appendLink("/", &homepageUpdate)
+	appendLink("/", &homepageDate)
 
 	var latestPostMod *time.Time
 	offset := 0
