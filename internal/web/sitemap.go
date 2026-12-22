@@ -51,7 +51,7 @@ func generateSitemap(ctx context.Context, store *state.Store, root *url.URL) (si
 		urls = append(urls, link{root.JoinPath(path).String(), lastMod})
 	}
 
-	homepageUpdate := time.Date(2026, time.October, 16, 0, 0, 0, 0, time.UTC)
+	homepageUpdate := time.Date(2026, time.December, 22, 10, 37, 0, 0, time.UTC)
 	appendLink("/", &homepageUpdate)
 
 	var latestPostMod *time.Time
