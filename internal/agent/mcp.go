@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/alexghr/alexghr.me/internal/config"
@@ -22,7 +24,11 @@ type handler struct {
 	store *state.Store
 }
 
-func NewMCPHandler(store *state.Store) (http.Handler, error) {
+func NewMCPHandler(store *state.Store, token string) (http.Handler, error) {
+	if token == "" {
+		return nil, fmt.Errorf("missing MCP bearer token")
+	}
+
 	h := &handler{
 		store: store,
 	}
@@ -34,12 +40,27 @@ func NewMCPHandler(store *state.Store) (http.Handler, error) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.GetViewStats)
 
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s
 	}, &mcp.StreamableHTTPOptions{
 		JSONResponse: true,
 		Stateless:    true,
-	}), nil
+	})
+
+	return bearerAuth(token, mcpHandler), nil
+}
+
+func bearerAuth(token string, next http.Handler) http.Handler {
+	expected := []byte(token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || subtle.ConstantTimeCompare([]byte(got), expected) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 /*

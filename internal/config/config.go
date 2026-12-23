@@ -10,6 +10,7 @@ type Config struct {
 	PublicURL       string
 	ListenAddr      string
 	MCPListenAddr   string
+	MCPToken        string
 	RateLimitBurst  uint64
 	RateLimitRefill float64
 	StateDir        string
@@ -59,10 +60,16 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("missing draft password")
 	}
 
+	mcpToken := os.Getenv("MCP_TOKEN")
+	if mcpToken == "" {
+		return Config{}, fmt.Errorf("missing MCP token")
+	}
+
 	return Config{
 		PublicURL:       publicURL,
 		ListenAddr:      address,
 		MCPListenAddr:   mcpAddress,
+		MCPToken:        mcpToken,
 		RateLimitBurst:  rateLimitBurst,
 		RateLimitRefill: rateLimitRefill,
 		StateDir:        stateDir,

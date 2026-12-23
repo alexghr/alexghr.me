@@ -75,7 +75,7 @@ func run(logger *slog.Logger, cfg config.Config) error {
 		return fmt.Errorf("http handler: %w", err)
 	}
 
-	mcpHandler, err := agent.NewMCPHandler(roDB)
+	mcpHandler, err := agent.NewMCPHandler(roDB, cfg.MCPToken)
 	if err != nil {
 		return fmt.Errorf("mcp handler: %w", err)
 	}
