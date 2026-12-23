@@ -28,7 +28,7 @@ func TestRunCreateEditAndForce(t *testing.T) {
 	if err := run(dbPath, dir, false); err != nil {
 		t.Fatal(err)
 	}
-	afterCreate, err := state.Open(context.Background(), dbPath, 1)
+	afterCreate, err := state.Open(context.Background(), dbPath, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestRunCreateEditAndForce(t *testing.T) {
 	if err := run(dbPath, dir, false); !errors.Is(err, errPostTitleMismatch) {
 		t.Fatalf("expected title guard, got %v", err)
 	}
-	beforeForce, err := state.Open(context.Background(), dbPath, 1)
+	beforeForce, err := state.Open(context.Background(), dbPath, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestRunCreateEditAndForce(t *testing.T) {
 	if err := run(dbPath, dir, true); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(context.Background(), dbPath, 1)
+	s, err := state.Open(context.Background(), dbPath, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}

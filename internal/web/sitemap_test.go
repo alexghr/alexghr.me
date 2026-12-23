@@ -18,7 +18,7 @@ func setupSitemapTestHandler(t *testing.T) (*state.Store, http.Handler) {
 	t.Helper()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "sitemap.sqlite3")
-	store, err := state.Open(ctx, dbPath, 1)
+	store, err := state.Open(ctx, dbPath, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}

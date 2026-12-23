@@ -76,7 +76,7 @@ func setupHeadTestHandler(t *testing.T, publicURL string) (*state.Store, http.Ha
 	t.Helper()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "head.sqlite3")
-	store, err := state.Open(ctx, dbPath, 1)
+	store, err := state.Open(ctx, dbPath, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}

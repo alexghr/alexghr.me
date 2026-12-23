@@ -16,29 +16,37 @@ type Store struct {
 }
 
 func Open(ctx context.Context, path string, maxConn int, readOnly bool) (*Store, error) {
-	mode := "rwc"
-	if readOnly {
-		mode = "ro"
-	}
-
 	options := url.Values{
-		"_journal_mode": {"WAL"},
 		"_foreign_keys": {"on"},
 		"_busy_timeout": {"5000"},
-		"_synchronous":  {"NORMAL"},
-		"_mode":         {mode},
 	}
+	if readOnly {
+		options.Set("mode", "ro")
+		options.Set("_query_only", "on")
+	} else {
+		options.Set("_journal_mode", "WAL")
+		options.Set("_synchronous", "NORMAL")
+	}
+
 	var dsn string
 	if path == ":memory:" {
+		if readOnly {
+			return nil, fmt.Errorf("cannot open in-memory database read-only")
+		}
 		dsn = (&url.URL{Scheme: "file", Opaque: ":memory:", RawQuery: options.Encode()}).String()
 		maxConn = 1
 	} else {
+		if !readOnly {
+			options.Set("mode", "rwc")
+		}
 		absPath, err := filepath.Abs(path)
 		if err != nil {
 			return nil, fmt.Errorf("resolve database path: %w", err)
 		}
-		if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
-			return nil, fmt.Errorf("create database directory: %w", err)
+		if !readOnly {
+			if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+				return nil, fmt.Errorf("create database directory: %w", err)
+			}
 		}
 
 		dsn = (&url.URL{Scheme: "file", Path: absPath, RawQuery: options.Encode()}).String()

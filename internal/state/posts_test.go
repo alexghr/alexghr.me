@@ -10,7 +10,7 @@ import (
 
 func postTestStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(context.Background(), ":memory:", 1)
+	s, err := Open(context.Background(), ":memory:", 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}

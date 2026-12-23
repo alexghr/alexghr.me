@@ -16,7 +16,7 @@ import (
 func TestRedirects(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "redirects.sqlite3")
-	store, err := state.Open(ctx, dbPath, 1)
+	store, err := state.Open(ctx, dbPath, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
