@@ -9,6 +9,7 @@ import (
 type Config struct {
 	PublicURL       string
 	ListenAddr      string
+	MCPListenAddr   string
 	RateLimitBurst  uint64
 	RateLimitRefill float64
 	StateDir        string
@@ -21,6 +22,11 @@ func FromEnv() (Config, error) {
 	address := os.Getenv("LISTEN_ADDR")
 	if address == "" {
 		address = "127.0.0.1:6571"
+	}
+
+	mcpAddress := os.Getenv("MCP_LISTEN_ADDR")
+	if mcpAddress == "" {
+		mcpAddress = "127.0.0.1:6572"
 	}
 
 	publicURL := os.Getenv("PUBLIC_URL")
@@ -56,6 +62,7 @@ func FromEnv() (Config, error) {
 	return Config{
 		PublicURL:       publicURL,
 		ListenAddr:      address,
+		MCPListenAddr:   mcpAddress,
 		RateLimitBurst:  rateLimitBurst,
 		RateLimitRefill: rateLimitRefill,
 		StateDir:        stateDir,

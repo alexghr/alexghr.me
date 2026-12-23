@@ -31,7 +31,7 @@ func main() {
 
 func run(dbPath, dir string, force bool) error {
 	ctx := context.Background()
-	store, err := state.Open(ctx, dbPath, 1)
+	store, err := state.Open(ctx, dbPath, 1, false)
 	if err != nil {
 		return err
 	}

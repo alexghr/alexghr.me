@@ -15,12 +15,18 @@ type Store struct {
 	db *sql.DB
 }
 
-func Open(ctx context.Context, path string, maxConn int) (*Store, error) {
+func Open(ctx context.Context, path string, maxConn int, readOnly bool) (*Store, error) {
+	mode := "rwc"
+	if readOnly {
+		mode = "ro"
+	}
+
 	options := url.Values{
 		"_journal_mode": {"WAL"},
 		"_foreign_keys": {"on"},
 		"_busy_timeout": {"5000"},
 		"_synchronous":  {"NORMAL"},
+		"_mode":         {mode},
 	}
 	var dsn string
 	if path == ":memory:" {
