@@ -21,34 +21,89 @@ type View struct {
 }
 
 type ViewCount struct {
-	Value string
-	Count int
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+type StatusCount struct {
+	Status int `json:"status"`
+	Count  int `json:"count"`
 }
 
 type ViewStats struct {
-	Pages, Referrers, Countries, Errors []ViewCount
+	Pages     []ViewCount   `json:"pages"`
+	Referrers []ViewCount   `json:"referrers"`
+	Countries []ViewCount   `json:"countries"`
+	Errors    []ViewCount   `json:"errors"`
+	Statuses  []StatusCount `json:"statuses"`
+}
+
+type ViewStatsFilter struct {
+	Since  time.Time
+	Until  time.Time
+	Path   *string
+	Status *int
+	Limit  int
 }
 
 func (s *Store) GetViewStats(ctx context.Context, since, until time.Time) (ViewStats, error) {
+	return s.GetViewStatsFiltered(ctx, ViewStatsFilter{
+		Since: since,
+		Until: until,
+		Limit: 5,
+	})
+}
+
+func (s *Store) GetViewStatsFiltered(ctx context.Context, filter ViewStatsFilter) (ViewStats, error) {
 	var stats ViewStats
+
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 5
+	}
+
+	sinceStr := filter.Since.UTC().Format(time.RFC3339)
+	untilStr := filter.Until.UTC().Format(time.RFC3339)
 
 	groups := []struct {
 		column               string
 		statusMin, statusMax int
+		errorsOnly           bool
 		target               *[]ViewCount
 	}{
-		{"path", 200, 300, &stats.Pages},
-		{"path", 400, 600, &stats.Errors},
-		{"referrer", 200, 300, &stats.Referrers},
-		{"country", 200, 300, &stats.Countries},
+		{"path", 200, 300, false, &stats.Pages},
+		{"path", 400, 600, true, &stats.Errors},
+		{"referrer", 200, 300, false, &stats.Referrers},
+		{"country", 200, 300, false, &stats.Countries},
 	}
 
 	for _, group := range groups {
-		rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(`+group.column+`, ''), COUNT(*)
-			FROM views WHERE created_at >= ? AND created_at < ? AND status >= ? AND status < ?
-			GROUP BY COALESCE(`+group.column+`, '') ORDER BY COUNT(*) DESC, 1 ASC LIMIT 5`,
-			since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339), group.statusMin, group.statusMax)
+		query := `SELECT COALESCE(` + group.column + `, ''), COUNT(*)
+			FROM views WHERE created_at >= ? AND created_at < ?`
+		args := []any{sinceStr, untilStr}
 
+		if filter.Status != nil {
+			if group.errorsOnly {
+				query += ` AND status >= ? AND status < ? AND status = ?`
+				args = append(args, group.statusMin, group.statusMax, *filter.Status)
+			} else {
+				query += ` AND status = ?`
+				args = append(args, *filter.Status)
+			}
+		} else {
+			query += ` AND status >= ? AND status < ?`
+			args = append(args, group.statusMin, group.statusMax)
+		}
+
+		if filter.Path != nil && *filter.Path != "" {
+			query += ` AND path = ?`
+			args = append(args, *filter.Path)
+		}
+
+		query += ` GROUP BY COALESCE(` + group.column + `, '') ORDER BY COUNT(*) DESC, 1 ASC LIMIT ?`
+		args = append(args, limit)
+
+		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return ViewStats{}, fmt.Errorf("query %s stats: %w", group.column, err)
 		}
@@ -67,6 +122,38 @@ func (s *Store) GetViewStats(ctx context.Context, since, until time.Time) (ViewS
 			return ViewStats{}, fmt.Errorf("read %s stats: %w", group.column, err)
 		}
 	}
+
+	statusQuery := `SELECT status, COUNT(*) FROM views WHERE created_at >= ? AND created_at < ? AND status IS NOT NULL`
+	statusArgs := []any{sinceStr, untilStr}
+	if filter.Path != nil && *filter.Path != "" {
+		statusQuery += ` AND path = ?`
+		statusArgs = append(statusArgs, *filter.Path)
+	}
+	if filter.Status != nil {
+		statusQuery += ` AND status = ?`
+		statusArgs = append(statusArgs, *filter.Status)
+	}
+	statusQuery += ` GROUP BY status ORDER BY COUNT(*) DESC, status ASC LIMIT ?`
+	statusArgs = append(statusArgs, limit)
+
+	rows, err := s.db.QueryContext(ctx, statusQuery, statusArgs...)
+	if err != nil {
+		return ViewStats{}, fmt.Errorf("query status stats: %w", err)
+	}
+	for rows.Next() {
+		var count StatusCount
+		if err := rows.Scan(&count.Status, &count.Count); err != nil {
+			rows.Close()
+			return ViewStats{}, fmt.Errorf("scan status stats: %w", err)
+		}
+		stats.Statuses = append(stats.Statuses, count)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return ViewStats{}, fmt.Errorf("read status stats: %w", err)
+	}
+
 	return stats, nil
 }
 

@@ -2,12 +2,20 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/alexghr/alexghr.me/internal/config"
 	"github.com/alexghr/alexghr.me/internal/state"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	defaultStatsLimit = 10
+	maxStatsLimit     = 200
+	maxTimeRange      = 90 * 24 * time.Hour
+	queryTimeout      = 5 * time.Second
 )
 
 type handler struct {
@@ -20,11 +28,18 @@ func NewMCPHandler(store *state.Store) (http.Handler, error) {
 	}
 
 	s := mcp.NewServer(&mcp.Implementation{Name: "alexghr.me", Version: config.Version}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "get_view_stats", Description: "get view stats"}, h.GetViewStats)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_view_stats",
+		Description: "Get aggregated view statistics (top pages, referrers, countries, HTTP status totals, and 4xx/5xx errors) for a time range, optionally filtered by path or status code.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, h.GetViewStats)
 
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s
-	}, &mcp.StreamableHTTPOptions{JSONResponse: true}), nil
+	}, &mcp.StreamableHTTPOptions{
+		JSONResponse: true,
+		Stateless:    true,
+	}), nil
 }
 
 /*
@@ -36,12 +51,21 @@ list_posts() — live slugs, titles, descriptions, status, tags, and published/u
 */
 
 type GetViewStatsInput struct {
-	Since time.Time  `json:"since" jsonschema:"the lower bound of the time range"`
-	Until *time.Time `json:"until,omitempty" jsonschema:"the upper bound of the time range"`
+	Since  time.Time  `json:"since" jsonschema:"RFC3339 lower bound of the time range (inclusive)"`
+	Until  *time.Time `json:"until,omitempty" jsonschema:"RFC3339 upper bound of the time range (exclusive); defaults to now"`
+	Path   *string    `json:"path,omitempty" jsonschema:"optional exact path filter (e.g. /posts/my-post)"`
+	Status *int       `json:"status,omitempty" jsonschema:"optional HTTP status code filter (e.g. 200, 404)"`
+	Limit  *int       `json:"limit,omitempty" jsonschema:"maximum rows per category (default 10, max 200)"`
 }
 
 type GetViewStatsOutput struct {
-	Stats []state.ViewCount `json:"stats"`
+	Since     time.Time           `json:"since"`
+	Until     time.Time           `json:"until"`
+	Pages     []state.ViewCount   `json:"pages"`
+	Referrers []state.ViewCount   `json:"referrers"`
+	Countries []state.ViewCount   `json:"countries"`
+	Errors    []state.ViewCount   `json:"errors"`
+	Statuses  []state.StatusCount `json:"statuses"`
 }
 
 func (h *handler) GetViewStats(ctx context.Context, r *mcp.CallToolRequest, input GetViewStatsInput) (
@@ -49,18 +73,52 @@ func (h *handler) GetViewStats(ctx context.Context, r *mcp.CallToolRequest, inpu
 	GetViewStatsOutput,
 	error,
 ) {
-	until := time.Now()
-	if input.Until != nil {
-		until = *input.Until
+	if input.Since.IsZero() {
+		return nil, GetViewStatsOutput{}, fmt.Errorf("since is required")
 	}
-	stats, err := h.store.GetViewStats(ctx, input.Since, until)
+
+	since := input.Since.UTC()
+	until := time.Now().UTC()
+	if input.Until != nil {
+		until = input.Until.UTC()
+	}
+
+	if !until.After(since) {
+		return nil, GetViewStatsOutput{}, fmt.Errorf("until must be after since")
+	}
+	if until.Sub(since) > maxTimeRange {
+		return nil, GetViewStatsOutput{}, fmt.Errorf("time range exceeds maximum of %d days", int(maxTimeRange/(24*time.Hour)))
+	}
+
+	limit := defaultStatsLimit
+	if input.Limit != nil {
+		if *input.Limit <= 0 {
+			return nil, GetViewStatsOutput{}, fmt.Errorf("limit must be positive")
+		}
+		limit = min(*input.Limit, maxStatsLimit)
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+
+	stats, err := h.store.GetViewStatsFiltered(queryCtx, state.ViewStatsFilter{
+		Since:  since,
+		Until:  until,
+		Path:   input.Path,
+		Status: input.Status,
+		Limit:  limit,
+	})
 	if err != nil {
 		return nil, GetViewStatsOutput{}, err
 	}
 
-	output := GetViewStatsOutput{
-		Stats: stats.Pages,
-	}
-
-	return nil, output, nil
+	return nil, GetViewStatsOutput{
+		Since:     since,
+		Until:     until,
+		Pages:     stats.Pages,
+		Referrers: stats.Referrers,
+		Countries: stats.Countries,
+		Errors:    stats.Errors,
+		Statuses:  stats.Statuses,
+	}, nil
 }
