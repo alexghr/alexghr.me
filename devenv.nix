@@ -9,9 +9,6 @@
   profiles = {
     # load development packages just for development in order to make the closure smaller in CI
     dev.module =
-      let
-        agents = import inputs.agents { inherit pkgs; };
-      in
       { pkgs, ... }:
       {
         languages.go.enable = true;
@@ -23,7 +20,7 @@
           pkgs.sqlite
           pkgs.watchexec
           pkgs.vscode-langservers-extracted
-          agents.codex
+          pkgs.yaml-language-server
         ];
 
         scripts.p-dev = {
