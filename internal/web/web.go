@@ -49,10 +49,11 @@ type HandlerOptions struct {
 }
 
 func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOptions) (http.Handler, error) {
-	static, err := newStaticFileServer(options.Debug)
+	staticFS, err := newStaticFS(options.Debug)
 	if err != nil {
 		return nil, fmt.Errorf("static file server: %w", err)
 	}
+	static := http.FileServerFS(staticFS)
 
 	templates, err := newTemplates(options.Debug)
 	if err != nil {
@@ -82,8 +83,18 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 		logger:    logger,
 	}
 
+	var favicon http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(staticFS, "favicon.ico")
+		if err != nil {
+			h.renderNotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/x-icon")
+		_, _ = w.Write(data)
+	})
 	if !options.Debug {
 		static = cache(static, 600*time.Second)
+		favicon = cache(favicon, 600*time.Second)
 	}
 
 	rateLimit := newLeakyBucket(logger,
@@ -101,6 +112,7 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 
 	mux := http.NewServeMux()
 	mux.Handle("/static/", http.StripPrefix("/static/", static))
+	mux.Handle("GET /favicon.ico", favicon)
 
 	mux.HandleFunc("GET /{$}", h.serveIndex)
 	mux.HandleFunc("GET /blog", redirectWithTrailingSlash)
@@ -244,26 +256,22 @@ func (h handler) renderNotFound(w http.ResponseWriter, r *http.Request) {
 //go:embed static
 var embeddedStaticFS embed.FS
 
-func newStaticFileServer(debug bool) (http.Handler, error) {
-	var files fs.FS
+func newStaticFS(debug bool) (fs.FS, error) {
 	if debug {
 		root, err := os.OpenRoot("internal/web/static")
 		if err != nil {
 			return nil, fmt.Errorf("open local static/: %w", err)
 		}
 
-		files = root.FS()
-	} else {
-		fs, err := fs.Sub(embeddedStaticFS, "static")
-
-		if err != nil {
-			return nil, fmt.Errorf("open embedded static/: %w", err)
-		}
-
-		files = fs
+		return root.FS(), nil
 	}
 
-	return http.FileServerFS(files), nil
+	files, err := fs.Sub(embeddedStaticFS, "static")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded static/: %w", err)
+	}
+
+	return files, nil
 }
 
 //go:embed templates
