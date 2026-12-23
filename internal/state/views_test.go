@@ -331,6 +331,70 @@ func TestViewAnalyticsQueries(t *testing.T) {
 	})
 }
 
+func TestViewFractionalTimeBounds(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, time.December, 20, 12, 0, 0, 0, time.UTC)
+
+	_, ro := seedViewsTestDB(t, []seedView{
+		{
+			requestID: "at-10",
+			path:      "/first",
+			userAgent: strPtr("UA-First"),
+			status:    intPtr(200),
+			createdAt: base.Add(10 * time.Second),
+		},
+		{
+			requestID: "at-11",
+			path:      "/second",
+			userAgent: strPtr("UA-Second"),
+			status:    intPtr(200),
+			createdAt: base.Add(11 * time.Second),
+		},
+	})
+
+	since := base.Add(10*time.Second + 500*time.Millisecond)
+	until := base.Add(11*time.Second + 500*time.Millisecond)
+
+	stats, err := ro.GetViewStatsFiltered(ctx, ViewStatsFilter{Since: since, Until: until, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPages := []ViewCount{{Value: "/second", Count: 1}}
+	if !slices.Equal(stats.Pages, wantPages) {
+		t.Errorf("stats.Pages = %+v, want %+v", stats.Pages, wantPages)
+	}
+
+	views, err := ro.ListViews(ctx, ListViewsFilter{Since: since, Until: until, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 1 || views[0].RequestID != "at-11" {
+		t.Errorf("ListViews = %+v, want [at-11]", views)
+	}
+
+	agents, err := ro.GetUserAgents(ctx, ViewStatsFilter{Since: since, Until: until, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAgents := []ViewCount{{Value: "UA-Second", Count: 1}}
+	if !slices.Equal(agents, wantAgents) {
+		t.Errorf("GetUserAgents = %+v, want %+v", agents, wantAgents)
+	}
+
+	buckets, err := ro.GetViewTimeseries(ctx, ViewTimeseriesFilter{
+		Since:       since,
+		Until:       until,
+		Granularity: ViewGranularityMinute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBuckets := []ViewBucket{{Bucket: base, Count: 1}}
+	if !slices.Equal(buckets, wantBuckets) {
+		t.Errorf("GetViewTimeseries = %+v, want %+v", buckets, wantBuckets)
+	}
+}
+
 func TestListPostsWithTags(t *testing.T) {
 	ctx := context.Background()
 	rw, ro := seedViewsTestDB(t, nil)

@@ -81,19 +81,58 @@ func NewMCPHandler(store *state.Store, token string) (http.Handler, error) {
 	return bearerAuth(token, mcpHandler), nil
 }
 
+type noStoreResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *noStoreResponseWriter) enforceHeaders() {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+}
+
+func (w *noStoreResponseWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		w.enforceHeaders()
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *noStoreResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *noStoreResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *noStoreResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func bearerAuth(token string, next http.Handler) http.Handler {
 	expected := []byte(token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		nw := &noStoreResponseWriter{ResponseWriter: w}
 
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || subtle.ConstantTimeCompare([]byte(got), expected) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if r.Header.Get("Origin") != "" {
+			http.Error(nw, "forbidden origin", http.StatusForbidden)
 			return
 		}
-		next.ServeHTTP(w, r)
+
+		scheme, got, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(got), expected) != 1 {
+			nw.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(nw, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(nw, r)
 	})
 }
 

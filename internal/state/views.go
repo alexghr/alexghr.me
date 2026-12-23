@@ -97,6 +97,14 @@ type ViewRecord struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+func formatViewTimeBound(t time.Time) string {
+	u := t.UTC()
+	if u.Nanosecond() > 0 {
+		u = u.Truncate(time.Second).Add(time.Second)
+	}
+	return u.Format(time.RFC3339)
+}
+
 func (s *Store) GetViewStats(ctx context.Context, since, until time.Time) (ViewStats, error) {
 	return s.GetViewStatsFiltered(ctx, ViewStatsFilter{
 		Since: since,
@@ -119,8 +127,8 @@ func (s *Store) GetViewStatsFiltered(ctx context.Context, filter ViewStatsFilter
 		limit = 5
 	}
 
-	sinceStr := filter.Since.UTC().Format(time.RFC3339)
-	untilStr := filter.Until.UTC().Format(time.RFC3339)
+	sinceStr := formatViewTimeBound(filter.Since)
+	untilStr := formatViewTimeBound(filter.Until)
 
 	groups := []struct {
 		column               string
@@ -227,8 +235,8 @@ func (s *Store) GetViewTimeseries(ctx context.Context, filter ViewTimeseriesFilt
 		return nil, fmt.Errorf("invalid granularity %q", filter.Granularity)
 	}
 
-	sinceStr := filter.Since.UTC().Format(time.RFC3339)
-	untilStr := filter.Until.UTC().Format(time.RFC3339)
+	sinceStr := formatViewTimeBound(filter.Since)
+	untilStr := formatViewTimeBound(filter.Until)
 
 	query := `SELECT strftime('` + format + `', created_at) AS bucket, COUNT(*)
 		FROM views WHERE created_at >= ? AND created_at < ?`
@@ -279,8 +287,8 @@ func (s *Store) GetUserAgents(ctx context.Context, filter ViewStatsFilter) ([]Vi
 		limit = 10
 	}
 
-	sinceStr := filter.Since.UTC().Format(time.RFC3339)
-	untilStr := filter.Until.UTC().Format(time.RFC3339)
+	sinceStr := formatViewTimeBound(filter.Since)
+	untilStr := formatViewTimeBound(filter.Until)
 
 	query := `SELECT COALESCE(user_agent, ''), COUNT(*)
 		FROM views WHERE created_at >= ? AND created_at < ?`
@@ -324,8 +332,8 @@ func (s *Store) ListViews(ctx context.Context, filter ListViewsFilter) ([]ViewRe
 		limit = 50
 	}
 
-	sinceStr := filter.Since.UTC().Format(time.RFC3339)
-	untilStr := filter.Until.UTC().Format(time.RFC3339)
+	sinceStr := formatViewTimeBound(filter.Since)
+	untilStr := formatViewTimeBound(filter.Until)
 
 	query := `SELECT id, request_id, path, COALESCE(user_agent, ''), COALESCE(referrer, ''), COALESCE(country, ''), COALESCE(status, 0), created_at
 		FROM views WHERE created_at >= ? AND created_at < ?`
