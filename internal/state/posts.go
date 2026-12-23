@@ -320,7 +320,87 @@ type ListPostsOptions struct {
 	Offset     int
 }
 
+type PostSummary struct {
+	PostMetadata
+	Tags []string
+}
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 func (s *Store) ListPosts(ctx context.Context, o ListPostsOptions) ([]PostMetadata, error) {
+	return listPosts(ctx, s.db, o)
+}
+
+func (s *Store) ListPostsWithTags(ctx context.Context, o ListPostsOptions) ([]PostSummary, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	posts, err := listPosts(ctx, tx, o)
+	if err != nil {
+		return nil, err
+	}
+
+	summaries := make([]PostSummary, len(posts))
+	if len(posts) == 0 {
+		return summaries, nil
+	}
+
+	var placeholders strings.Builder
+	args := make([]any, len(posts))
+	indexByID := make(map[int64]int, len(posts))
+	for i, post := range posts {
+		summaries[i] = PostSummary{
+			PostMetadata: post,
+			Tags:         []string{},
+		}
+		indexByID[post.ID] = i
+		if i > 0 {
+			placeholders.WriteByte(',')
+		}
+		placeholders.WriteByte('?')
+		args[i] = post.ID
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT pt.post_id, t.name
+		FROM post_tags pt
+		JOIN tags t ON t.id = pt.tag_id
+		WHERE pt.post_id IN (`+placeholders.String()+`)
+		ORDER BY pt.post_id ASC, t.name ASC`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list post tags: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var postID int64
+		var tagName string
+		if err := rows.Scan(&postID, &tagName); err != nil {
+			return nil, fmt.Errorf("scan post tag: %w", err)
+		}
+		if idx, ok := indexByID[postID]; ok {
+			summaries[idx].Tags = append(summaries[idx].Tags, tagName)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list post tags: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit tx: %w", err)
+	}
+
+	return summaries, nil
+}
+
+func listPosts(ctx context.Context, q queryer, o ListPostsOptions) ([]PostMetadata, error) {
 	if o.Limit < 0 || o.Offset < 0 || (o.Offset != 0 && o.Limit == 0) {
 		return nil, fmt.Errorf("invalid pagination: limit %d, offset %d", o.Limit, o.Offset)
 	}
@@ -355,7 +435,7 @@ func (s *Store) ListPosts(ctx context.Context, o ListPostsOptions) ([]PostMetada
 		bindings = append(bindings, o.Offset)
 	}
 
-	rows, err := s.db.QueryContext(ctx, sqlText.String(), bindings...)
+	rows, err := q.QueryContext(ctx, sqlText.String(), bindings...)
 	if err != nil {
 		return nil, fmt.Errorf("list posts: %w", err)
 	}
