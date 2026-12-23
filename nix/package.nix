@@ -21,7 +21,7 @@ buildGoModule rec {
       ../internal
     ];
   };
-  vendorHash = "sha256-+8heh8pbfRG7or7rsjvC2suwNYSDEW9fkYoNpmsobu0=";
+  vendorHash = "sha256-GQm6P0g0ikJuYuRRpsE6J9tlI/7CNGqV3RiLVjkVOZU=";
   env.CGO_ENABLED = "1";
   ldflags = [
     "-X github.com/alexghr/alexghr.me/internal/config.Version=${version}"
