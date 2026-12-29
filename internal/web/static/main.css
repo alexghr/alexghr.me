@@ -41,7 +41,7 @@ nav a[aria-current] {
 }
 
 .back-to-blog {
-  margin-block-start: 3rem;
+  margin-block-start: 2rem;
 }
 
 main {
@@ -97,5 +97,5 @@ p {
 }
 
 section + * {
-  margin-top: 4rem;
+  margin-top: 2rem;
 }
