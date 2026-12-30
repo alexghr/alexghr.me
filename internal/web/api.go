@@ -56,6 +56,7 @@ func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 
 	var read struct {
 		Path          string `json:"path"`
+		Referrer      string `json:"referrer"`
 		ReadTime      *int   `json:"readTime"`
 		ScrollPercent *int   `json:"scrollPercent"`
 	}
@@ -115,7 +116,7 @@ func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 	}
 
 	readInit := state.ReadInit{
-		ViewInit:      h.getViewData(r, read.Path),
+		ViewInit:      h.getViewData(r, read.Path, read.Referrer),
 		ReadTime:      *read.ReadTime,
 		ScrollPercent: *read.ScrollPercent,
 	}

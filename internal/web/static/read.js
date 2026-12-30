@@ -4,6 +4,28 @@ function isVisible() {
   return !document.hidden;
 }
 
+function getReferrer() {
+  if (!document.referrer) {
+    return "";
+  }
+
+  try {
+    const url = new URL(document.referrer);
+    if (
+      (url.protocol === "http:" ||
+        url.protocol === "https:" ||
+        url.protocol === "android-app:") &&
+      url.hostname
+    ) {
+      return `${url.protocol}//${url.hostname}`;
+    }
+  } catch {
+    return "";
+  }
+
+  return "";
+}
+
 function currentScrollBucket() {
   const el = document.scrollingElement ?? document.documentElement;
   if (!el || el.scrollHeight <= 0 || el.clientHeight <= 0) {
@@ -54,14 +76,17 @@ function flush() {
     window.removeEventListener("scroll", handleScroll);
     window.removeEventListener("pagehide", flush);
 
-    navigator.sendBeacon(
-      "/api/read",
-      JSON.stringify({
-        path: location.pathname,
-        readTime: Math.round(visibleMs),
-        scrollPercent: maxScrollBucket,
-      }),
-    );
+    const payload = {
+      path: location.pathname,
+      readTime: Math.round(visibleMs),
+      scrollPercent: maxScrollBucket,
+    };
+    const referrer = getReferrer();
+    if (referrer) {
+      payload.referrer = referrer;
+    }
+
+    navigator.sendBeacon("/api/read", JSON.stringify(payload));
   }
 }
 

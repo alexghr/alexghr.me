@@ -67,13 +67,25 @@ func (h handler) accessLog(next http.Handler) http.Handler {
 	})
 }
 
-func (h handler) getViewData(r *http.Request, path string) state.ViewInit {
-	reqID := h.requestID(r)
-
-	var referrer *string
-	if u, err := url.Parse(r.Referer()); err == nil && u.Hostname() != "" {
-		referrer = optionalString(u.Hostname())
+func parseReferrerHostname(raw string) *string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil
 	}
+	switch u.Scheme {
+	case "http", "https", "android-app":
+	default:
+		return nil
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || len(host) > 255 {
+		return nil
+	}
+	return &host
+}
+
+func (h handler) getViewData(r *http.Request, path, referrer string) state.ViewInit {
+	reqID := h.requestID(r)
 
 	// trusted header
 	country := r.Header.Get("CF-IPCountry")
@@ -86,7 +98,7 @@ func (h handler) getViewData(r *http.Request, path string) state.ViewInit {
 		UserAgent: optionalString(r.UserAgent()),
 		Country:   optionalString(country),
 		Path:      path,
-		Referrer:  referrer,
+		Referrer:  parseReferrerHostname(referrer),
 	}
 }
 
@@ -98,7 +110,7 @@ func (h handler) trackView(next http.Handler) http.Handler {
 		}
 
 		logger := h.requestLogger(r)
-		view, err := h.store.InsertView(r.Context(), h.getViewData(r, r.URL.Path))
+		view, err := h.store.InsertView(r.Context(), h.getViewData(r, r.URL.Path, r.Referer()))
 		if err != nil {
 			logger.WarnContext(r.Context(), "failed to insert page view", "error", err)
 		}
