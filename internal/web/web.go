@@ -138,6 +138,8 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 		mux.HandleFunc("GET /api/reload", h.notifyReload)
 	}
 
+	mux.HandleFunc("GET /api/read", h.recordRead)
+
 	admin := basicAuth(adminHandler(h), "admin", "admin", adminPasswordBytes)
 	mux.Handle("/admin/", http.StripPrefix("/admin", admin))
 

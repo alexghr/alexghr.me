@@ -1,6 +1,6 @@
 module github.com/alexghr/alexghr.me
 
-go 1.26.5
+go 1.27.4
 
 require (
 	github.com/mattn/go-sqlite3 v1.14.52

@@ -1,13 +1,13 @@
 {
   lib,
-  buildGoModule,
-  go,
+  buildGo127Module,
+  go_1_27,
   gcc,
 }:
 let
   version = lib.removeSuffix "\n" (builtins.readFile ../VERSION);
 in
-buildGoModule rec {
+buildGo127Module rec {
   inherit version;
 
   pname = "server";
@@ -27,7 +27,7 @@ buildGoModule rec {
     "-X github.com/alexghr/alexghr.me/internal/config.Version=${version}"
   ];
   buildInputs = [ gcc ];
-  nativeCheckInputs = [ go ];
+  nativeCheckInputs = [ go_1_27 ];
   subPackages = [
     "cmd/server"
     "cmd/mkpost"

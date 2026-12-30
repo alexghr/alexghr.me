@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"maps"
@@ -8,7 +9,49 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/alexghr/alexghr.me/internal/state"
 )
+
+func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	logger := h.requestLogger(r)
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		logger.Warn("Error reading body", "error", err)
+		h.renderError(w, r, "bad request", 400)
+		return
+	}
+
+	var read struct {
+		Path          string  `json:"path"`
+		Query         string  `json:"query"`
+		Fragment      string  `json:"fragment"`
+		ReadTime      int     `json:"readTime"`
+		ScrollPercent float32 `json:"scrollPercent"`
+	}
+
+	if err := json.Unmarshal(body, &read); err != nil {
+		logger.Warn("Error unmarshaling read body", "error", err)
+		h.renderError(w, r, "bad request", 400)
+		return
+	}
+
+	readInit := state.ReadInit{ViewInit: h.getViewData(r)}
+	readInit.Path = read.Path
+	readInit.Query = read.Query
+	readInit.Fragment = read.Fragment
+	readInit.ReadTime = read.ReadTime
+	readInit.ScrollPercent = read.ScrollPercent
+
+	_, err = h.store.InsertRead(r.Context(), readInit)
+	if err != nil {
+		logger.Warn("Error insering read", "error", err)
+		h.renderError(w, r, "internal server error", 500)
+		return
+	}
+}
 
 func (h handler) notifyReload(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)

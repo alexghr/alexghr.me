@@ -67,6 +67,31 @@ func (h handler) accessLog(next http.Handler) http.Handler {
 	})
 }
 
+func (h handler) getViewData(r *http.Request) state.ViewInit {
+	reqID := h.requestID(r)
+
+	var referrer *string
+	if u, err := url.Parse(r.Referer()); err == nil && u.Hostname() != "" {
+		referrer = optionalString(u.Hostname())
+	}
+
+	// trusted header
+	country := r.Header.Get("CF-IPCountry")
+	if country == "XX" || country == "T1" || len(country) != 2 {
+		country = ""
+	}
+
+	return state.ViewInit{
+		RequestID: reqID,
+		UserAgent: optionalString(r.UserAgent()),
+		Country:   optionalString(country),
+		Path:      r.URL.Path,
+		Query:     r.URL.Query().Encode(),
+		Fragment:  r.URL.Fragment,
+		Referrer:  referrer,
+	}
+}
+
 func (h handler) trackView(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isInterestingPage(r) || r.Method != http.MethodGet || isBot(r.URL.Path) {
@@ -75,25 +100,7 @@ func (h handler) trackView(next http.Handler) http.Handler {
 		}
 
 		logger := h.requestLogger(r)
-		reqID := h.requestID(r)
-
-		var referrer *string
-		if u, err := url.Parse(r.Referer()); err == nil && u.Hostname() != "" {
-			referrer = optionalString(u.Hostname())
-		}
-
-		// trusted header
-		country := r.Header.Get("CF-IPCountry")
-		if country == "XX" || country == "T1" || len(country) != 2 {
-			country = ""
-		}
-		view, err := h.store.InsertView(r.Context(), state.ViewInit{
-			RequestID: reqID,
-			Path:      r.URL.Path,
-			UserAgent: optionalString(r.UserAgent()),
-			Referrer:  referrer,
-			Country:   optionalString(country),
-		})
+		view, err := h.store.InsertView(r.Context(), h.getViewData(r))
 		if err != nil {
 			logger.WarnContext(r.Context(), "failed to insert page view", "error", err)
 		}
