@@ -17,9 +17,21 @@ import (
 	"github.com/alexghr/alexghr.me/internal/state"
 )
 
-const minReadTimeMS = 5_000
+const minReadTimeMS = 3_000
+
+func isExcludedReadPath(p string) bool {
+	return p == "/admin" || strings.HasPrefix(p, "/admin/") ||
+		p == "/draft" || strings.HasPrefix(p, "/draft/")
+}
+
+func isStaticReadPath(p string) bool {
+	return p == "/" || p == "/blog/"
+}
 
 func parsePostPath(p string) (string, bool) {
+	if !strings.HasPrefix(p, "/blog/") || !strings.HasSuffix(p, "/") {
+		return "", false
+	}
 	rawSlug := strings.TrimSuffix(strings.TrimPrefix(p, "/blog/"), "/")
 	if rawSlug == "" || strings.ContainsAny(rawSlug, "/?#\\") {
 		return "", false
@@ -54,11 +66,21 @@ func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	slug, ok := parsePostPath(read.Path)
-	if !ok {
-		logger.Warn("Invalid post path in read body", "post_path", read.Path)
+	if isExcludedReadPath(read.Path) {
+		logger.Warn("Excluded page path in read body", "read_path", read.Path)
 		h.renderError(w, r, "bad request", http.StatusBadRequest)
 		return
+	}
+
+	var postSlug string
+	if !isStaticReadPath(read.Path) {
+		slug, ok := parsePostPath(read.Path)
+		if !ok {
+			logger.Warn("Invalid page path in read body", "read_path", read.Path)
+			h.renderError(w, r, "bad request", http.StatusBadRequest)
+			return
+		}
+		postSlug = slug
 	}
 
 	if read.ReadTime == nil || *read.ReadTime < minReadTimeMS {
@@ -73,21 +95,23 @@ func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, err := h.store.GetPostStatus(r.Context(), slug)
-	if errors.Is(err, sql.ErrNoRows) {
-		logger.Warn("Unknown post path in read body", "post_path", read.Path)
-		h.renderError(w, r, "bad request", http.StatusBadRequest)
-		return
-	}
-	if err != nil {
-		logger.Warn("Error checking post status", "error", err)
-		h.renderError(w, r, "internal server error", http.StatusInternalServerError)
-		return
-	}
-	if !status.Public() {
-		logger.Warn("Unpublished post path in read body", "post_path", read.Path, "status", status)
-		h.renderError(w, r, "bad request", http.StatusBadRequest)
-		return
+	if postSlug != "" {
+		status, err := h.store.GetPostStatus(r.Context(), postSlug)
+		if errors.Is(err, sql.ErrNoRows) {
+			logger.Warn("Unknown post path in read body", "read_path", read.Path)
+			h.renderError(w, r, "bad request", http.StatusBadRequest)
+			return
+		}
+		if err != nil {
+			logger.Warn("Error checking post status", "error", err)
+			h.renderError(w, r, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		if !status.Public() {
+			logger.Warn("Unpublished post path in read body", "read_path", read.Path, "status", status)
+			h.renderError(w, r, "bad request", http.StatusBadRequest)
+			return
+		}
 	}
 
 	readInit := state.ReadInit{

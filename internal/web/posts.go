@@ -34,7 +34,6 @@ type postModel struct {
 	UpdatedAt     string
 	PublishedTime string
 	ModifiedTime  string
-	TrackReads    bool
 }
 
 func (h handler) servePosts(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +75,7 @@ func (h handler) servePosts(w http.ResponseWriter, r *http.Request) {
 			Debug:        h.debug,
 			CurrentPage:  "blog",
 			CanonicalURL: canonical.String(),
+			TrackReads:   true,
 		},
 		Posts: posts,
 		Page:  page,
@@ -141,6 +141,7 @@ func (h handler) servePost(onlyPublic bool) http.Handler {
 				Debug:        h.debug,
 				CurrentPage:  "post",
 				CanonicalURL: canonical,
+				TrackReads:   onlyPublic,
 			},
 			Post:          post,
 			Body:          tpl.Body,
@@ -149,7 +150,6 @@ func (h handler) servePost(onlyPublic bool) http.Handler {
 			UpdatedAt:     updatedAt,
 			PublishedTime: publishedTime,
 			ModifiedTime:  modifiedTime,
-			TrackReads:    onlyPublic,
 		})
 	})
 }

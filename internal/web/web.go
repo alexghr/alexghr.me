@@ -38,6 +38,7 @@ type model struct {
 	Debug        bool
 	CurrentPage  string
 	CanonicalURL string
+	TrackReads   bool
 }
 
 const recentPostsLimit = 3
@@ -188,11 +189,14 @@ func (h handler) serveIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m := indexModel{
-		InstanceID:   h.id,
-		Debug:        h.debug,
-		CurrentPage:  "home",
-		CanonicalURL: h.publicURL.JoinPath("/").String(),
-		RecentPosts:  posts,
+		model: model{
+			InstanceID:   h.id,
+			Debug:        h.debug,
+			CurrentPage:  "home",
+			CanonicalURL: h.publicURL.JoinPath("/").String(),
+			TrackReads:   true,
+		},
+		RecentPosts: posts,
 	}
 
 	h.renderPage(w, r, "index", m)

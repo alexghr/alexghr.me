@@ -1,4 +1,4 @@
-const MIN_READ_MS = 5000;
+const MIN_READ_MS = 2000;
 
 function isVisible() {
   return !document.hidden;
@@ -6,23 +6,23 @@ function isVisible() {
 
 function currentScrollBucket() {
   const el = document.scrollingElement ?? document.documentElement;
-  if (!el) {
+  if (!el || el.scrollHeight <= 0 || el.clientHeight <= 0) {
     return 0;
   }
 
   const maxScroll = el.scrollHeight - el.clientHeight;
-  if (maxScroll === 0) {
-    return 0;
+  if (maxScroll <= 0) {
+    return 100;
   }
 
   const scrollTop = el.scrollTop;
-  const ratio = scrollTop / maxScroll;
+  const ratio = Math.min(1, Math.max(0, scrollTop / maxScroll));
   return Math.round(ratio * 4) * 25;
 }
 
 let visibleMs = 0;
 let visibleSince = isVisible() ? Date.now() : null;
-let maxScrollBucket = visibleSince !== null ? currentScrollBucket() : 0;
+let maxScrollBucket = 0;
 let sent = false;
 
 function handleScroll() {
@@ -43,6 +43,7 @@ function flush() {
 
   const now = Date.now();
   if (visibleSince !== null) {
+    handleScroll();
     visibleMs += now - visibleSince;
     visibleSince = null;
   }
@@ -51,6 +52,7 @@ function flush() {
     sent = true;
     document.removeEventListener("visibilitychange", handleVisibilityChange);
     window.removeEventListener("scroll", handleScroll);
+    window.removeEventListener("pagehide", flush);
 
     navigator.sendBeacon(
       "/api/read",
@@ -74,10 +76,10 @@ function handleVisibilityChange() {
     }
     handleScroll();
   } else {
-    handleScroll();
     flush();
   }
 }
 
 document.addEventListener("visibilitychange", handleVisibilityChange);
-window.addEventListener("scroll", handleScroll)
+window.addEventListener("scroll", handleScroll);
+window.addEventListener("pagehide", flush);

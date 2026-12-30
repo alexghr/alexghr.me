@@ -284,6 +284,43 @@ func TestGetReadStats(t *testing.T) {
 			t.Errorf("CompletionRate = %v, want 0.5", stats.CompletionRate)
 		}
 	})
+
+	t.Run("aggregates non-post page paths alongside posts", func(t *testing.T) {
+		nonPostBase := base.Add(48 * time.Hour)
+		seedReads(t, rw, []seedRead{
+			{requestID: "np1", path: "/", readTimeMS: 3000, scrollPercent: 100, createdAt: nonPostBase.Add(1 * time.Minute)},
+			{requestID: "np2", path: "/", readTimeMS: 5000, scrollPercent: 100, createdAt: nonPostBase.Add(2 * time.Minute)},
+			{requestID: "np3", path: "/blog/", readTimeMS: 4000, scrollPercent: 50, createdAt: nonPostBase.Add(3 * time.Minute)},
+			{requestID: "np4", path: "/blog/a/", readTimeMS: 30000, scrollPercent: 75, createdAt: nonPostBase.Add(4 * time.Minute)},
+		})
+
+		stats, err := ro.GetReadStats(ctx, nonPostBase, nonPostBase.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.TotalReads != 4 {
+			t.Fatalf("TotalReads = %d, want 4", stats.TotalReads)
+		}
+		// Sorted times: 3000, 4000, 5000, 30000 -> median 4500; completed (>=75): 3/4.
+		if stats.MedianReadTimeMS != 4500 {
+			t.Errorf("MedianReadTimeMS = %d, want 4500", stats.MedianReadTimeMS)
+		}
+		if math.Abs(stats.CompletionRate-0.75) > 1e-9 {
+			t.Errorf("CompletionRate = %v, want 0.75", stats.CompletionRate)
+		}
+		if len(stats.Pages) != 3 {
+			t.Fatalf("len(Pages) = %d, want 3: %+v", len(stats.Pages), stats.Pages)
+		}
+		wantPaths := []string{"/", "/blog/", "/blog/a/"}
+		for i, wantPath := range wantPaths {
+			if stats.Pages[i].Path != wantPath {
+				t.Errorf("Pages[%d].Path = %q, want %q", i, stats.Pages[i].Path, wantPath)
+			}
+		}
+		if stats.Pages[0].Count != 2 || stats.Pages[0].MedianReadTimeMS != 4000 || math.Abs(stats.Pages[0].CompletionRate-1.0) > 1e-9 {
+			t.Errorf("Pages[0] = %+v, want path=/ count=2 median=4000 completion=1", stats.Pages[0])
+		}
+	})
 }
 
 func TestReadAnalyticsQueries(t *testing.T) {

@@ -44,6 +44,10 @@
       <a href="/feed">RSS</a>
     </footer>
 
+    {{if .TrackReads}}
+    <script type="module" src="/static/read.js"></script>
+    {{end}}
+
     {{if .Debug}}
     <script type="module">
       globalThis.INSTANCE_ID = {{ .InstanceID }};
