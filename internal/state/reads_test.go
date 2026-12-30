@@ -5,9 +5,58 @@ import (
 	"database/sql"
 	"math"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
+
+func float64Ptr(f float64) *float64 { return &f }
+
+type seedRead struct {
+	requestID     string
+	path          string
+	userAgent     *string
+	referrer      *string
+	country       *string
+	readTimeMS    int
+	scrollPercent float64
+	createdAt     time.Time
+}
+
+func seedReadsTestDB(t *testing.T, reads []seedRead) (*Store, *Store) {
+	t.Helper()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "reads.sqlite3")
+
+	rw, err := Open(ctx, dbPath, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rw.Close() })
+
+	if err := rw.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range reads {
+		_, err := rw.db.ExecContext(ctx,
+			`INSERT INTO reads(request_id, path, user_agent, referrer, country, read_time_ms, scroll_percent, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.requestID, r.path, r.userAgent, r.referrer, r.country, r.readTimeMS, r.scrollPercent, r.createdAt.UTC().Format(time.RFC3339),
+		)
+		if err != nil {
+			t.Fatalf("seed read %q: %v", r.requestID, err)
+		}
+	}
+
+	ro, err := Open(ctx, dbPath, 4, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ro.Close() })
+
+	return rw, ro
+}
 
 func TestInsertRead(t *testing.T) {
 	ctx := context.Background()
@@ -300,4 +349,343 @@ func TestGetReadStats(t *testing.T) {
 			t.Errorf("CompletionRate = %v, want 0.5", stats.CompletionRate)
 		}
 	})
+}
+
+func TestReadAnalyticsQueries(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, time.December, 20, 10, 0, 0, 0, time.UTC)
+
+	_, ro := seedReadsTestDB(t, []seedRead{
+		{
+			requestID:     "rd1",
+			path:          "/blog/go-post/",
+			userAgent:     strPtr("Mozilla/5.0"),
+			referrer:      strPtr("news.ycombinator.com"),
+			country:       strPtr("US"),
+			readTimeMS:    10000,
+			scrollPercent: 50,
+			createdAt:     base.Add(10 * time.Second),
+		},
+		{
+			requestID:     "rd2",
+			path:          "/blog/go-post/",
+			userAgent:     strPtr("Mozilla/5.0"),
+			referrer:      strPtr("news.ycombinator.com"),
+			country:       strPtr("GB"),
+			readTimeMS:    30000,
+			scrollPercent: 100,
+			createdAt:     base.Add(40 * time.Second),
+		},
+		{
+			requestID:     "rd3",
+			path:          "/blog/go-post/",
+			userAgent:     strPtr("Safari/605"),
+			referrer:      nil,
+			country:       nil,
+			readTimeMS:    20000,
+			scrollPercent: 75,
+			createdAt:     base.Add(2*time.Minute + 5*time.Second),
+		},
+		{
+			requestID:     "rd4",
+			path:          "/blog/other/",
+			userAgent:     strPtr("Firefox/130"),
+			referrer:      strPtr("lobste.rs"),
+			country:       strPtr("US"),
+			readTimeMS:    60000,
+			scrollPercent: 95,
+			createdAt:     base.Add(1*time.Hour + 15*time.Minute),
+		},
+		{
+			requestID:     "rd5",
+			path:          "/",
+			userAgent:     nil,
+			referrer:      nil,
+			country:       strPtr("DE"),
+			readTimeMS:    5000,
+			scrollPercent: 20,
+			createdAt:     base.Add(27 * time.Hour),
+		},
+		{
+			// Outside window (before since)
+			requestID:     "rd-old",
+			path:          "/blog/go-post/",
+			referrer:      strPtr("old.example"),
+			country:       strPtr("US"),
+			readTimeMS:    99999,
+			scrollPercent: 100,
+			createdAt:     base.Add(-1 * time.Second),
+		},
+		{
+			// Outside window (at exact until bound, which is exclusive)
+			requestID:     "rd-end",
+			path:          "/blog/go-post/",
+			referrer:      strPtr("end.example"),
+			country:       strPtr("US"),
+			readTimeMS:    99999,
+			scrollPercent: 100,
+			createdAt:     base.Add(48 * time.Hour),
+		},
+	})
+
+	since := base
+	until := base.Add(48 * time.Hour)
+
+	t.Run("GetReadStatsFiltered unfiltered", func(t *testing.T) {
+		stats, err := ro.GetReadStatsFiltered(ctx, ReadStatsFilter{
+			Since: since,
+			Until: until,
+			Limit: 10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if stats.TotalReads != 5 || stats.AvgReadTimeMS != 25000 || stats.MinReadTimeMS != 5000 || stats.MaxReadTimeMS != 60000 || stats.AvgScrollPercent != 68 {
+			t.Errorf("unexpected summary: %+v", stats)
+		}
+
+		wantPages := []ReadGroupStats{
+			{Value: "/blog/go-post/", Count: 3, AvgReadTimeMS: 20000, AvgScrollPercent: 75},
+			{Value: "/", Count: 1, AvgReadTimeMS: 5000, AvgScrollPercent: 20},
+			{Value: "/blog/other/", Count: 1, AvgReadTimeMS: 60000, AvgScrollPercent: 95},
+		}
+		if !slices.Equal(stats.Pages, wantPages) {
+			t.Errorf("Pages = %+v, want %+v", stats.Pages, wantPages)
+		}
+
+		// Tie between "" (2) and "news.ycombinator.com" (2) breaks alphabetically.
+		wantReferrers := []ReadGroupStats{
+			{Value: "", Count: 2, AvgReadTimeMS: 12500, AvgScrollPercent: 47.5},
+			{Value: "news.ycombinator.com", Count: 2, AvgReadTimeMS: 20000, AvgScrollPercent: 75},
+			{Value: "lobste.rs", Count: 1, AvgReadTimeMS: 60000, AvgScrollPercent: 95},
+		}
+		if !slices.Equal(stats.Referrers, wantReferrers) {
+			t.Errorf("Referrers = %+v, want %+v", stats.Referrers, wantReferrers)
+		}
+
+		wantCountries := []ReadGroupStats{
+			{Value: "US", Count: 2, AvgReadTimeMS: 35000, AvgScrollPercent: 72.5},
+			{Value: "", Count: 1, AvgReadTimeMS: 20000, AvgScrollPercent: 75},
+			{Value: "DE", Count: 1, AvgReadTimeMS: 5000, AvgScrollPercent: 20},
+			{Value: "GB", Count: 1, AvgReadTimeMS: 30000, AvgScrollPercent: 100},
+		}
+		if !slices.Equal(stats.Countries, wantCountries) {
+			t.Errorf("Countries = %+v, want %+v", stats.Countries, wantCountries)
+		}
+	})
+
+	t.Run("GetReadStatsFiltered filtered by path and limit", func(t *testing.T) {
+		stats, err := ro.GetReadStatsFiltered(ctx, ReadStatsFilter{
+			Since: since,
+			Until: until,
+			Path:  strPtr("/blog/go-post/"),
+			Limit: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.TotalReads != 3 || stats.AvgReadTimeMS != 20000 || stats.MinReadTimeMS != 10000 || stats.MaxReadTimeMS != 30000 || stats.AvgScrollPercent != 75 {
+			t.Errorf("unexpected filtered summary: %+v", stats)
+		}
+		if len(stats.Pages) != 1 || stats.Pages[0].Value != "/blog/go-post/" {
+			t.Errorf("Pages = %+v, want single /blog/go-post/", stats.Pages)
+		}
+		if len(stats.Referrers) != 1 || stats.Referrers[0].Value != "news.ycombinator.com" {
+			t.Errorf("Referrers = %+v, want top referrer news.ycombinator.com", stats.Referrers)
+		}
+	})
+
+	t.Run("GetReadStatsFiltered empty range", func(t *testing.T) {
+		stats, err := ro.GetReadStatsFiltered(ctx, ReadStatsFilter{
+			Since: base.Add(72 * time.Hour),
+			Until: base.Add(96 * time.Hour),
+			Limit: 10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.TotalReads != 0 || stats.AvgReadTimeMS != 0 || stats.MinReadTimeMS != 0 || stats.MaxReadTimeMS != 0 || stats.AvgScrollPercent != 0 {
+			t.Errorf("expected zero summary for empty range, got %+v", stats)
+		}
+		if stats.Pages == nil || len(stats.Pages) != 0 || stats.Referrers == nil || len(stats.Referrers) != 0 || stats.Countries == nil || len(stats.Countries) != 0 {
+			t.Errorf("expected non-nil empty slices, got %+v", stats)
+		}
+	})
+
+	t.Run("GetReadTimeseries minute hour day", func(t *testing.T) {
+		minuteBuckets, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
+			Since:       since,
+			Until:       base.Add(10 * time.Minute),
+			Granularity: ViewGranularityMinute,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantMinute := []ReadBucket{
+			{Bucket: base, Count: 2, AvgReadTimeMS: 20000, AvgScrollPercent: 75},
+			{Bucket: base.Add(2 * time.Minute), Count: 1, AvgReadTimeMS: 20000, AvgScrollPercent: 75},
+		}
+		if !slices.Equal(minuteBuckets, wantMinute) {
+			t.Errorf("minute buckets = %+v, want %+v", minuteBuckets, wantMinute)
+		}
+
+		hourBuckets, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
+			Since:       since,
+			Until:       until,
+			Granularity: ViewGranularityHour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantHour := []ReadBucket{
+			{Bucket: base, Count: 3, AvgReadTimeMS: 20000, AvgScrollPercent: 75},
+			{Bucket: base.Add(1 * time.Hour), Count: 1, AvgReadTimeMS: 60000, AvgScrollPercent: 95},
+			{Bucket: base.Add(27 * time.Hour), Count: 1, AvgReadTimeMS: 5000, AvgScrollPercent: 20},
+		}
+		if !slices.Equal(hourBuckets, wantHour) {
+			t.Errorf("hour buckets = %+v, want %+v", hourBuckets, wantHour)
+		}
+
+		dayBuckets, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
+			Since:       since,
+			Until:       until,
+			Granularity: ViewGranularityDay,
+			Path:        strPtr("/blog/go-post/"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantDay := []ReadBucket{
+			{Bucket: time.Date(2026, time.December, 20, 0, 0, 0, 0, time.UTC), Count: 3, AvgReadTimeMS: 20000, AvgScrollPercent: 75},
+		}
+		if !slices.Equal(dayBuckets, wantDay) {
+			t.Errorf("day buckets = %+v, want %+v", dayBuckets, wantDay)
+		}
+
+		if _, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
+			Since:       since,
+			Until:       until,
+			Granularity: "week",
+		}); err == nil {
+			t.Error("expected invalid granularity error")
+		}
+	})
+
+	t.Run("ListReads", func(t *testing.T) {
+		all, err := ro.ListReads(ctx, ListReadsFilter{
+			Since: since,
+			Until: until,
+			Limit: 3,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 3 {
+			t.Fatalf("len(reads) = %d, want 3", len(all))
+		}
+		if all[0].RequestID != "rd5" || all[1].RequestID != "rd4" || all[2].RequestID != "rd3" {
+			t.Errorf("unexpected newest-first order: %+v", all)
+		}
+
+		directNoCountry, err := ro.ListReads(ctx, ListReadsFilter{
+			Since:    since,
+			Until:    until,
+			Referrer: strPtr(""),
+			Country:  strPtr(""),
+			Limit:    10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(directNoCountry) != 1 || directNoCountry[0].RequestID != "rd3" {
+			t.Errorf("direct/no-country reads = %+v, want [rd3]", directNoCountry)
+		}
+
+		filtered, err := ro.ListReads(ctx, ListReadsFilter{
+			Since:            since,
+			Until:            until,
+			Path:             strPtr("/blog/go-post/"),
+			Referrer:         strPtr("news.ycombinator.com"),
+			Country:          strPtr("US"),
+			MinReadTimeMS:    intPtr(10000),
+			MinScrollPercent: float64Ptr(50),
+			Limit:            10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(filtered) != 1 || filtered[0].RequestID != "rd1" || filtered[0].ReadTimeMS != 10000 || filtered[0].ScrollPercent != 50 {
+			t.Errorf("filtered reads = %+v, want single rd1 with metrics", filtered)
+		}
+
+		deepReads, err := ro.ListReads(ctx, ListReadsFilter{
+			Since:            since,
+			Until:            until,
+			MinReadTimeMS:    intPtr(25000),
+			MinScrollPercent: float64Ptr(90),
+			Limit:            10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(deepReads) != 2 || deepReads[0].RequestID != "rd4" || deepReads[1].RequestID != "rd2" {
+			t.Errorf("deep reads = %+v, want [rd4 rd2]", deepReads)
+		}
+	})
+}
+
+func TestReadFractionalTimeBounds(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, time.December, 20, 12, 0, 0, 0, time.UTC)
+
+	_, ro := seedReadsTestDB(t, []seedRead{
+		{
+			requestID:     "at-10",
+			path:          "/first",
+			readTimeMS:    10000,
+			scrollPercent: 40,
+			createdAt:     base.Add(10 * time.Second),
+		},
+		{
+			requestID:     "at-11",
+			path:          "/second",
+			readTimeMS:    20000,
+			scrollPercent: 80,
+			createdAt:     base.Add(11 * time.Second),
+		},
+	})
+
+	since := base.Add(10*time.Second + 500*time.Millisecond)
+	until := base.Add(11*time.Second + 500*time.Millisecond)
+
+	stats, err := ro.GetReadStatsFiltered(ctx, ReadStatsFilter{Since: since, Until: until, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPages := []ReadGroupStats{{Value: "/second", Count: 1, AvgReadTimeMS: 20000, AvgScrollPercent: 80}}
+	if stats.TotalReads != 1 || !slices.Equal(stats.Pages, wantPages) {
+		t.Errorf("stats = %+v, want total=1 pages=%+v", stats, wantPages)
+	}
+
+	reads, err := ro.ListReads(ctx, ListReadsFilter{Since: since, Until: until, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reads) != 1 || reads[0].RequestID != "at-11" {
+		t.Errorf("ListReads = %+v, want [at-11]", reads)
+	}
+
+	buckets, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
+		Since:       since,
+		Until:       until,
+		Granularity: ViewGranularityMinute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBuckets := []ReadBucket{{Bucket: base, Count: 1, AvgReadTimeMS: 20000, AvgScrollPercent: 80}}
+	if !slices.Equal(buckets, wantBuckets) {
+		t.Errorf("GetReadTimeseries = %+v, want %+v", buckets, wantBuckets)
+	}
 }

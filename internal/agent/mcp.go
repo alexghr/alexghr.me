@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 const (
 	defaultStatsLimit     = 10
 	defaultListViewsLimit = 50
+	defaultListReadsLimit = 50
 	defaultListPostsLimit = 200
 	maxLimit              = 200
 	maxTimeRange          = 90 * 24 * time.Hour
@@ -64,6 +66,24 @@ func NewMCPHandler(store *state.Store, token string) (http.Handler, error) {
 		Description: "List filtered raw page view rows (newest first, capped at 200) for a time range, optionally filtered by path, referrer, country, or HTTP status code.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.ListViews)
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_read_stats",
+		Description: "Get aggregated read-tracking statistics (total reads, read time and scroll percentage summaries, and top pages, referrers, and countries with average read time and scroll percentage) for a time range, optionally filtered by path.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, h.GetReadStats)
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_read_timeseries",
+		Description: "Get read counts and average read duration and scroll percentage bucketed by minute, hour, or day for a time range, optionally filtered by path.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, h.GetReadTimeseries)
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "list_reads",
+		Description: "List filtered raw read-tracking rows (newest first, capped at 200) for a time range, optionally filtered by path, referrer, country, minimum read duration, or minimum scroll percentage.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, h.ListReads)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_posts",
@@ -392,6 +412,193 @@ func (h *handler) ListViews(ctx context.Context, r *mcp.CallToolRequest, input L
 		Since:     since,
 		Until:     until,
 		Views:     views,
+		Truncated: truncated,
+	}, nil
+}
+
+type GetReadStatsInput struct {
+	Since time.Time  `json:"since" jsonschema:"RFC3339 lower bound of the time range (inclusive)"`
+	Until *time.Time `json:"until,omitempty" jsonschema:"RFC3339 upper bound of the time range (exclusive); defaults to now"`
+	Path  *string    `json:"path,omitempty" jsonschema:"optional exact path filter (e.g. /blog/my-post/)"`
+	Limit *int       `json:"limit,omitempty" jsonschema:"maximum rows per category (default 10, max 200)"`
+}
+
+type GetReadStatsOutput struct {
+	Since            time.Time              `json:"since"`
+	Until            time.Time              `json:"until"`
+	TotalReads       int                    `json:"total_reads"`
+	AvgReadTimeMS    float64                `json:"avg_read_time_ms"`
+	MinReadTimeMS    int                    `json:"min_read_time_ms"`
+	MaxReadTimeMS    int                    `json:"max_read_time_ms"`
+	AvgScrollPercent float64                `json:"avg_scroll_percent"`
+	Pages            []state.ReadGroupStats `json:"pages"`
+	Referrers        []state.ReadGroupStats `json:"referrers"`
+	Countries        []state.ReadGroupStats `json:"countries"`
+}
+
+func (h *handler) GetReadStats(ctx context.Context, r *mcp.CallToolRequest, input GetReadStatsInput) (
+	*mcp.CallToolResult,
+	GetReadStatsOutput,
+	error,
+) {
+	since, until, err := resolveTimeRange(input.Since, input.Until, maxTimeRange)
+	if err != nil {
+		return nil, GetReadStatsOutput{}, err
+	}
+
+	limit, err := resolveLimit(input.Limit, defaultStatsLimit, maxLimit)
+	if err != nil {
+		return nil, GetReadStatsOutput{}, err
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+
+	stats, err := h.store.GetReadStatsFiltered(queryCtx, state.ReadStatsFilter{
+		Since: since,
+		Until: until,
+		Path:  input.Path,
+		Limit: limit,
+	})
+	if err != nil {
+		return nil, GetReadStatsOutput{}, err
+	}
+
+	return nil, GetReadStatsOutput{
+		Since:            since,
+		Until:            until,
+		TotalReads:       stats.TotalReads,
+		AvgReadTimeMS:    stats.AvgReadTimeMS,
+		MinReadTimeMS:    stats.MinReadTimeMS,
+		MaxReadTimeMS:    stats.MaxReadTimeMS,
+		AvgScrollPercent: stats.AvgScrollPercent,
+		Pages:            stats.Pages,
+		Referrers:        stats.Referrers,
+		Countries:        stats.Countries,
+	}, nil
+}
+
+type GetReadTimeseriesInput struct {
+	Since       time.Time  `json:"since" jsonschema:"RFC3339 lower bound of the time range (inclusive)"`
+	Until       *time.Time `json:"until,omitempty" jsonschema:"RFC3339 upper bound of the time range (exclusive); defaults to now"`
+	Granularity string     `json:"granularity" jsonschema:"bucket size: minute (max 48h range), hour, or day"`
+	Path        *string    `json:"path,omitempty" jsonschema:"optional exact path filter (e.g. /blog/my-post/)"`
+}
+
+type GetReadTimeseriesOutput struct {
+	Since       time.Time          `json:"since"`
+	Until       time.Time          `json:"until"`
+	Granularity string             `json:"granularity"`
+	Buckets     []state.ReadBucket `json:"buckets"`
+}
+
+func (h *handler) GetReadTimeseries(ctx context.Context, r *mcp.CallToolRequest, input GetReadTimeseriesInput) (
+	*mcp.CallToolResult,
+	GetReadTimeseriesOutput,
+	error,
+) {
+	granularity := state.ViewGranularity(input.Granularity)
+	if !granularity.Valid() {
+		return nil, GetReadTimeseriesOutput{}, fmt.Errorf("invalid granularity %q: must be minute, hour, or day", input.Granularity)
+	}
+
+	maxRange := maxTimeRange
+	if granularity == state.ViewGranularityMinute {
+		maxRange = maxMinuteTimeRange
+	}
+
+	since, until, err := resolveTimeRange(input.Since, input.Until, maxRange)
+	if err != nil {
+		return nil, GetReadTimeseriesOutput{}, err
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+
+	buckets, err := h.store.GetReadTimeseries(queryCtx, state.ReadTimeseriesFilter{
+		Since:       since,
+		Until:       until,
+		Granularity: granularity,
+		Path:        input.Path,
+	})
+	if err != nil {
+		return nil, GetReadTimeseriesOutput{}, err
+	}
+
+	return nil, GetReadTimeseriesOutput{
+		Since:       since,
+		Until:       until,
+		Granularity: string(granularity),
+		Buckets:     buckets,
+	}, nil
+}
+
+type ListReadsInput struct {
+	Since            time.Time  `json:"since" jsonschema:"RFC3339 lower bound of the time range (inclusive)"`
+	Until            *time.Time `json:"until,omitempty" jsonschema:"RFC3339 upper bound of the time range (exclusive); defaults to now"`
+	Path             *string    `json:"path,omitempty" jsonschema:"optional exact path filter (e.g. /blog/my-post/)"`
+	Referrer         *string    `json:"referrer,omitempty" jsonschema:"optional exact referrer hostname filter (empty string matches direct/missing referrer)"`
+	Country          *string    `json:"country,omitempty" jsonschema:"optional 2-letter ISO country code filter (empty string matches missing country)"`
+	MinReadTimeMS    *int       `json:"min_read_time_ms,omitempty" jsonschema:"optional minimum read duration in milliseconds (inclusive)"`
+	MinScrollPercent *float64   `json:"min_scroll_percent,omitempty" jsonschema:"optional minimum scroll percentage (inclusive)"`
+	Limit            *int       `json:"limit,omitempty" jsonschema:"maximum rows to return (default 50, max 200)"`
+}
+
+type ListReadsOutput struct {
+	Since     time.Time          `json:"since"`
+	Until     time.Time          `json:"until"`
+	Reads     []state.ReadRecord `json:"reads"`
+	Truncated bool               `json:"truncated"`
+}
+
+func (h *handler) ListReads(ctx context.Context, r *mcp.CallToolRequest, input ListReadsInput) (
+	*mcp.CallToolResult,
+	ListReadsOutput,
+	error,
+) {
+	since, until, err := resolveTimeRange(input.Since, input.Until, maxTimeRange)
+	if err != nil {
+		return nil, ListReadsOutput{}, err
+	}
+
+	limit, err := resolveLimit(input.Limit, defaultListReadsLimit, maxLimit)
+	if err != nil {
+		return nil, ListReadsOutput{}, err
+	}
+
+	if input.MinReadTimeMS != nil && *input.MinReadTimeMS < 0 {
+		return nil, ListReadsOutput{}, fmt.Errorf("min_read_time_ms must be non-negative")
+	}
+	if input.MinScrollPercent != nil && (math.IsNaN(*input.MinScrollPercent) || math.IsInf(*input.MinScrollPercent, 0) || *input.MinScrollPercent < 0) {
+		return nil, ListReadsOutput{}, fmt.Errorf("min_scroll_percent must be a finite non-negative number")
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+
+	reads, err := h.store.ListReads(queryCtx, state.ListReadsFilter{
+		Since:            since,
+		Until:            until,
+		Path:             input.Path,
+		Referrer:         input.Referrer,
+		Country:          input.Country,
+		MinReadTimeMS:    input.MinReadTimeMS,
+		MinScrollPercent: input.MinScrollPercent,
+		Limit:            limit + 1,
+	})
+	if err != nil {
+		return nil, ListReadsOutput{}, err
+	}
+
+	truncated := len(reads) > limit
+	if truncated {
+		reads = reads[:limit]
+	}
+
+	return nil, ListReadsOutput{
+		Since:     since,
+		Until:     until,
+		Reads:     reads,
 		Truncated: truncated,
 	}, nil
 }

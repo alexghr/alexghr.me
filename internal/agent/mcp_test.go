@@ -123,6 +123,27 @@ func setupMCPTestServer(t *testing.T) (*httptest.Server, *mcp.ClientSession, tim
 			t.Fatalf("insert view %q: %v", v.reqID, err)
 		}
 	}
+	for _, rd := range []struct {
+		reqID, path   string
+		ua, ref, cc   any
+		readTimeMS    int
+		scrollPercent float64
+		createdAt     time.Time
+	}{
+		{"rd1", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "US", 10000, 60, base.Add(15 * time.Second)},
+		{"rd2", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "GB", 30000, 100, base.Add(45 * time.Second)},
+		{"rd3", "/blog/live-post/", "Safari/605", nil, nil, 20000, 80, base.Add(5 * time.Minute)},
+		{"rd4", "/", "Firefox/130", nil, "DE", 8000, 25, base.Add(25 * time.Hour)},
+	} {
+		if _, err := rawDB.ExecContext(ctx,
+			`INSERT INTO reads(request_id, path, user_agent, referrer, country, read_time_ms, scroll_percent, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			rd.reqID, rd.path, rd.ua, rd.ref, rd.cc, rd.readTimeMS, rd.scrollPercent, rd.createdAt.UTC().Format(time.RFC3339),
+		); err != nil {
+			rawDB.Close()
+			t.Fatalf("insert read %q: %v", rd.reqID, err)
+		}
+	}
 	if err := rawDB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -308,10 +329,13 @@ func TestMCPListToolsReadOnly(t *testing.T) {
 	slices.Sort(gotNames)
 
 	wantNames := []string{
+		"get_read_stats",
+		"get_read_timeseries",
 		"get_user_agents",
 		"get_view_stats",
 		"get_view_timeseries",
 		"list_posts",
+		"list_reads",
 		"list_views",
 	}
 	if !slices.Equal(gotNames, wantNames) {
@@ -612,5 +636,250 @@ func TestMCPListPosts(t *testing.T) {
 	}
 	if !badRes.IsError {
 		t.Fatal("expected IsError=true for invalid post status")
+	}
+}
+
+func TestMCPGetReadStats(t *testing.T) {
+	ctx := context.Background()
+	_, session, base := setupMCPTestServer(t)
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_read_stats",
+		Arguments: map[string]any{
+			"since": base.Format(time.RFC3339),
+			"until": base.Add(48 * time.Hour).Format(time.RFC3339),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := decodeStructured[GetReadStatsOutput](t, res)
+	if out.TotalReads != 4 || out.AvgReadTimeMS != 17000 || out.MinReadTimeMS != 8000 || out.MaxReadTimeMS != 30000 || out.AvgScrollPercent != 66.25 {
+		t.Errorf("unexpected summary: %+v", out)
+	}
+	if len(out.Pages) != 2 || out.Pages[0].Value != "/blog/live-post/" || out.Pages[0].Count != 3 || out.Pages[0].AvgReadTimeMS != 20000 || out.Pages[0].AvgScrollPercent != 80 {
+		t.Errorf("unexpected Pages: %+v", out.Pages)
+	}
+
+	// Filter by path.
+	filteredRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_read_stats",
+		Arguments: map[string]any{
+			"since": base.Format(time.RFC3339),
+			"until": base.Add(48 * time.Hour).Format(time.RFC3339),
+			"path":  "/blog/live-post/",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filtered := decodeStructured[GetReadStatsOutput](t, filteredRes)
+	if filtered.TotalReads != 3 || filtered.MinReadTimeMS != 10000 || filtered.MaxReadTimeMS != 30000 {
+		t.Errorf("unexpected filtered stats: %+v", filtered)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"until before since", map[string]any{
+			"since": base.Add(time.Hour).Format(time.RFC3339),
+			"until": base.Format(time.RFC3339),
+		}},
+		{"range exceeds 90 days", map[string]any{
+			"since": base.Format(time.RFC3339),
+			"until": base.Add(91 * 24 * time.Hour).Format(time.RFC3339),
+		}},
+		{"non-positive limit", map[string]any{
+			"since": base.Format(time.RFC3339),
+			"until": base.Add(time.Hour).Format(time.RFC3339),
+			"limit": 0,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "get_read_stats",
+				Arguments: tc.args,
+			})
+			if err != nil {
+				t.Fatalf("protocol error: %v", err)
+			}
+			if !errRes.IsError {
+				t.Fatalf("expected IsError=true for %s, got %+v", tc.name, errRes.StructuredContent)
+			}
+		})
+	}
+}
+
+func TestMCPGetReadTimeseries(t *testing.T) {
+	ctx := context.Background()
+	_, session, base := setupMCPTestServer(t)
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_read_timeseries",
+		Arguments: map[string]any{
+			"since":       base.Format(time.RFC3339),
+			"until":       base.Add(30 * time.Minute).Format(time.RFC3339),
+			"granularity": "minute",
+			"path":        "/blog/live-post/",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := decodeStructured[GetReadTimeseriesOutput](t, res)
+	if out.Granularity != "minute" {
+		t.Errorf("Granularity = %q, want minute", out.Granularity)
+	}
+	wantBuckets := []state.ReadBucket{
+		{Bucket: base, Count: 2, AvgReadTimeMS: 20000, AvgScrollPercent: 80},
+		{Bucket: base.Add(5 * time.Minute), Count: 1, AvgReadTimeMS: 20000, AvgScrollPercent: 80},
+	}
+	if !slices.Equal(out.Buckets, wantBuckets) {
+		t.Errorf("Buckets = %+v, want %+v", out.Buckets, wantBuckets)
+	}
+
+	// Day granularity across all paths.
+	dayRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_read_timeseries",
+		Arguments: map[string]any{
+			"since":       base.Format(time.RFC3339),
+			"until":       base.Add(48 * time.Hour).Format(time.RFC3339),
+			"granularity": "day",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dayOut := decodeStructured[GetReadTimeseriesOutput](t, dayRes)
+	wantDay := []state.ReadBucket{
+		{Bucket: time.Date(2026, time.December, 20, 0, 0, 0, 0, time.UTC), Count: 3, AvgReadTimeMS: 20000, AvgScrollPercent: 80},
+		{Bucket: time.Date(2026, time.December, 21, 0, 0, 0, 0, time.UTC), Count: 1, AvgReadTimeMS: 8000, AvgScrollPercent: 25},
+	}
+	if !slices.Equal(dayOut.Buckets, wantDay) {
+		t.Errorf("day Buckets = %+v, want %+v", dayOut.Buckets, wantDay)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"invalid granularity", map[string]any{
+			"since":       base.Format(time.RFC3339),
+			"until":       base.Add(time.Hour).Format(time.RFC3339),
+			"granularity": "week",
+		}},
+		{"minute exceeds 48h", map[string]any{
+			"since":       base.Format(time.RFC3339),
+			"until":       base.Add(49 * time.Hour).Format(time.RFC3339),
+			"granularity": "minute",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "get_read_timeseries",
+				Arguments: tc.args,
+			})
+			if err != nil {
+				t.Fatalf("protocol error: %v", err)
+			}
+			if !errRes.IsError {
+				t.Fatalf("expected IsError=true for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestMCPListReads(t *testing.T) {
+	ctx := context.Background()
+	_, session, base := setupMCPTestServer(t)
+
+	// Truncation check.
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "list_reads",
+		Arguments: map[string]any{
+			"since": base.Format(time.RFC3339),
+			"until": base.Add(48 * time.Hour).Format(time.RFC3339),
+			"limit": 2,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := decodeStructured[ListReadsOutput](t, res)
+	if len(out.Reads) != 2 || !out.Truncated {
+		t.Fatalf("got %d reads (truncated=%v), want 2 (truncated=true)", len(out.Reads), out.Truncated)
+	}
+	if out.Reads[0].RequestID != "rd4" || out.Reads[1].RequestID != "rd3" {
+		t.Errorf("unexpected read order: %+v", out.Reads)
+	}
+
+	// Filter by path, referrer, country, min_read_time_ms, min_scroll_percent.
+	filteredRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "list_reads",
+		Arguments: map[string]any{
+			"since":              base.Format(time.RFC3339),
+			"until":              base.Add(48 * time.Hour).Format(time.RFC3339),
+			"path":               "/blog/live-post/",
+			"referrer":           "news.ycombinator.com",
+			"country":            "GB",
+			"min_read_time_ms":   20000,
+			"min_scroll_percent": 90,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filtered := decodeStructured[ListReadsOutput](t, filteredRes)
+	if filtered.Truncated || len(filtered.Reads) != 1 || filtered.Reads[0].RequestID != "rd2" {
+		t.Errorf("filtered = %+v, want single read rd2 (truncated=false)", filtered)
+	}
+
+	// Empty referrer/country matches NULL columns.
+	emptyRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "list_reads",
+		Arguments: map[string]any{
+			"since":    base.Format(time.RFC3339),
+			"until":    base.Add(48 * time.Hour).Format(time.RFC3339),
+			"referrer": "",
+			"country":  "",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyOut := decodeStructured[ListReadsOutput](t, emptyRes)
+	if len(emptyOut.Reads) != 1 || emptyOut.Reads[0].RequestID != "rd3" {
+		t.Errorf("empty referrer/country reads = %+v, want [rd3]", emptyOut.Reads)
+	}
+
+	// Validation errors.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"negative min_read_time_ms", map[string]any{
+			"since":            base.Format(time.RFC3339),
+			"until":            base.Add(time.Hour).Format(time.RFC3339),
+			"min_read_time_ms": -1,
+		}},
+		{"negative min_scroll_percent", map[string]any{
+			"since":              base.Format(time.RFC3339),
+			"until":              base.Add(time.Hour).Format(time.RFC3339),
+			"min_scroll_percent": -5,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "list_reads",
+				Arguments: tc.args,
+			})
+			if err != nil {
+				t.Fatalf("protocol error: %v", err)
+			}
+			if !errRes.IsError {
+				t.Fatalf("expected IsError=true for %s", tc.name)
+			}
+		})
 	}
 }
