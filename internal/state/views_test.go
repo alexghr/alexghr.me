@@ -13,6 +13,7 @@ type seedView struct {
 	userAgent *string
 	referrer  *string
 	country   *string
+	utmSource *string
 	status    *int
 	createdAt time.Time
 }
@@ -24,9 +25,9 @@ func seedViewsTestDB(t *testing.T, views []seedView) (*Store, *Store) {
 
 	for _, v := range views {
 		_, err := rw.db.ExecContext(ctx,
-			`INSERT INTO views(request_id, path, user_agent, referrer, country, status, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?)`,
-			v.requestID, v.path, v.userAgent, v.referrer, v.country, v.status, v.createdAt.UTC().Format(time.RFC3339),
+			`INSERT INTO views(request_id, path, user_agent, referrer, country, utm_source, status, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			v.requestID, v.path, v.userAgent, v.referrer, v.country, v.utmSource, v.status, v.createdAt.UTC().Format(time.RFC3339),
 		)
 		if err != nil {
 			t.Fatalf("seed view %q: %v", v.requestID, err)
@@ -68,6 +69,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			userAgent: ptr("Mozilla/5.0"),
 			referrer:  ptr("news.ycombinator.com"),
 			country:   ptr("US"),
+			utmSource: ptr("hn"),
 			status:    ptr(200),
 			createdAt: base.Add(10 * time.Second),
 		},
@@ -77,6 +79,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			userAgent: ptr("Mozilla/5.0"),
 			referrer:  ptr("news.ycombinator.com"),
 			country:   ptr("GB"),
+			utmSource: ptr("hn"),
 			status:    ptr(200),
 			createdAt: base.Add(40 * time.Second),
 		},
@@ -86,6 +89,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			userAgent: ptr("GPTBot/1.0"),
 			referrer:  nil,
 			country:   nil,
+			utmSource: nil,
 			status:    ptr(200),
 			createdAt: base.Add(2*time.Minute + 5*time.Second),
 		},
@@ -95,6 +99,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			userAgent: ptr("GPTBot/1.0"),
 			referrer:  ptr("example.com"),
 			country:   ptr("US"),
+			utmSource: ptr("newsletter"),
 			status:    ptr(404),
 			createdAt: base.Add(1*time.Hour + 15*time.Minute),
 		},
@@ -104,6 +109,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			userAgent: nil,
 			referrer:  nil,
 			country:   ptr("DE"),
+			utmSource: ptr("rss"),
 			status:    ptr(200),
 			createdAt: base.Add(24*time.Hour + 3*time.Hour),
 		},
@@ -114,6 +120,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			userAgent: ptr("OldBot"),
 			referrer:  ptr("old.example"),
 			country:   ptr("US"),
+			utmSource: ptr("old"),
 			status:    ptr(200),
 			createdAt: base.Add(-1 * time.Second),
 		},
@@ -124,6 +131,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			userAgent: ptr("EndBot"),
 			referrer:  ptr("end.example"),
 			country:   ptr("US"),
+			utmSource: ptr("end"),
 			status:    ptr(200),
 			createdAt: base.Add(48 * time.Hour),
 		},
@@ -150,6 +158,15 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			t.Errorf("Pages = %+v, want %+v", stats.Pages, wantPages)
 		}
 
+		wantUTMSources := []ViewCount{
+			{Value: "hn", Count: 2},
+			{Value: "", Count: 1},
+			{Value: "rss", Count: 1},
+		}
+		if !slices.Equal(stats.UTMSources, wantUTMSources) {
+			t.Errorf("UTMSources = %+v, want %+v", stats.UTMSources, wantUTMSources)
+		}
+
 		wantErrors := []ViewCount{
 			{Value: "/missing", Count: 1},
 		}
@@ -163,6 +180,18 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		}
 		if !slices.Equal(stats.Statuses, wantStatuses) {
 			t.Errorf("Statuses = %+v, want %+v", stats.Statuses, wantStatuses)
+		}
+
+		emptyStats, err := ro.GetViewStatsFiltered(ctx, ViewStatsFilter{
+			Since: base.Add(72 * time.Hour),
+			Until: base.Add(96 * time.Hour),
+			Limit: 10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if emptyStats.UTMSources == nil || len(emptyStats.UTMSources) != 0 {
+			t.Errorf("expected non-nil empty UTMSources, got %+v", emptyStats.UTMSources)
 		}
 	})
 
@@ -275,38 +304,53 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		if len(all) != 3 {
 			t.Fatalf("len(views) = %d, want 3", len(all))
 		}
-		if all[0].RequestID != "r5" || all[1].RequestID != "r4" || all[2].RequestID != "r3" {
-			t.Errorf("unexpected newest-first order: %+v", all)
+		if all[0].RequestID != "r5" || all[0].UTMSource != "rss" || all[1].RequestID != "r4" || all[1].UTMSource != "newsletter" || all[2].RequestID != "r3" || all[2].UTMSource != "" {
+			t.Errorf("unexpected newest-first order or utm_source: %+v", all)
 		}
 
 		directNoCountry, err := ro.ListViews(ctx, ListViewsFilter{
-			Since:    since,
-			Until:    until,
-			Referrer: ptr(""),
-			Country:  ptr(""),
-			Limit:    10,
+			Since:     since,
+			Until:     until,
+			Referrer:  ptr(""),
+			Country:   ptr(""),
+			UTMSource: ptr(""),
+			Limit:     10,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(directNoCountry) != 1 || directNoCountry[0].RequestID != "r3" {
-			t.Errorf("direct/no-country views = %+v, want [r3]", directNoCountry)
+			t.Errorf("direct/no-country/no-utm views = %+v, want [r3]", directNoCountry)
 		}
 
 		byRefAndCountry, err := ro.ListViews(ctx, ListViewsFilter{
-			Since:    since,
-			Until:    until,
-			Path:     ptr("/blog/go-post/"),
-			Referrer: ptr("news.ycombinator.com"),
-			Country:  ptr("US"),
-			Status:   ptr(200),
-			Limit:    10,
+			Since:     since,
+			Until:     until,
+			Path:      ptr("/blog/go-post/"),
+			Referrer:  ptr("news.ycombinator.com"),
+			Country:   ptr("US"),
+			UTMSource: ptr("hn"),
+			Status:    ptr(200),
+			Limit:     10,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(byRefAndCountry) != 1 || byRefAndCountry[0].RequestID != "r1" {
+		if len(byRefAndCountry) != 1 || byRefAndCountry[0].RequestID != "r1" || byRefAndCountry[0].UTMSource != "hn" {
 			t.Errorf("filtered views = %+v, want [r1]", byRefAndCountry)
+		}
+
+		byUTMSource, err := ro.ListViews(ctx, ListViewsFilter{
+			Since:     since,
+			Until:     until,
+			UTMSource: ptr("rss"),
+			Limit:     10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(byUTMSource) != 1 || byUTMSource[0].RequestID != "r5" {
+			t.Errorf("utm_source views = %+v, want [r5]", byUTMSource)
 		}
 	})
 }

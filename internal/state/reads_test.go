@@ -15,6 +15,7 @@ type seedRead struct {
 	userAgent     *string
 	referrer      *string
 	country       *string
+	utmSource     *string
 	readTimeMS    int
 	scrollPercent int
 	createdAt     time.Time
@@ -25,9 +26,9 @@ func seedReads(t *testing.T, rw *Store, reads []seedRead) {
 	ctx := context.Background()
 	for _, r := range reads {
 		_, err := rw.db.ExecContext(ctx,
-			`INSERT INTO reads(request_id, path, user_agent, referrer, country, read_time_ms, scroll_percent, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-			r.requestID, r.path, r.userAgent, r.referrer, r.country, r.readTimeMS, r.scrollPercent, r.createdAt.UTC().Format(time.RFC3339),
+			`INSERT INTO reads(request_id, path, user_agent, referrer, country, utm_source, read_time_ms, scroll_percent, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.requestID, r.path, r.userAgent, r.referrer, r.country, r.utmSource, r.readTimeMS, r.scrollPercent, r.createdAt.UTC().Format(time.RFC3339),
 		)
 		if err != nil {
 			t.Fatalf("seed read %q: %v", r.requestID, err)
@@ -82,6 +83,7 @@ func TestInsertRead(t *testing.T) {
 				UserAgent: ptr("Mozilla/5.0"),
 				Referrer:  ptr("news.ycombinator.com"),
 				Country:   ptr("GB"),
+				UTMSource: ptr("hn"),
 			},
 			ReadTime:      12500,
 			ScrollPercent: 75,
@@ -96,14 +98,14 @@ func TestInsertRead(t *testing.T) {
 		}
 
 		var (
-			requestID, path, createdAt   string
-			userAgent, referrer, country sql.NullString
-			readTime, scrollPercent      int
+			requestID, path, createdAt              string
+			userAgent, referrer, country, utmSource sql.NullString
+			readTime, scrollPercent                 int
 		)
 		err = rw.db.QueryRowContext(ctx,
-			`SELECT request_id, path, user_agent, referrer, country, read_time_ms, scroll_percent, created_at
+			`SELECT request_id, path, user_agent, referrer, country, utm_source, read_time_ms, scroll_percent, created_at
 			FROM reads WHERE id = ?`, got.ID,
-		).Scan(&requestID, &path, &userAgent, &referrer, &country, &readTime, &scrollPercent, &createdAt)
+		).Scan(&requestID, &path, &userAgent, &referrer, &country, &utmSource, &readTime, &scrollPercent, &createdAt)
 		if err != nil {
 			t.Fatalf("query inserted read: %v", err)
 		}
@@ -119,6 +121,9 @@ func TestInsertRead(t *testing.T) {
 		}
 		if !country.Valid || country.String != *input.Country {
 			t.Errorf("country = %+v, want %q", country, *input.Country)
+		}
+		if !utmSource.Valid || utmSource.String != *input.UTMSource {
+			t.Errorf("utm_source = %+v, want %q", utmSource, *input.UTMSource)
 		}
 		if readTime != input.ReadTime || scrollPercent != input.ScrollPercent {
 			t.Errorf("metrics = (%d, %d), want (%d, %d)", readTime, scrollPercent, input.ReadTime, input.ScrollPercent)
@@ -334,6 +339,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			userAgent:     ptr("Mozilla/5.0"),
 			referrer:      ptr("news.ycombinator.com"),
 			country:       ptr("US"),
+			utmSource:     ptr("hn"),
 			readTimeMS:    10000,
 			scrollPercent: 50,
 			createdAt:     base.Add(10 * time.Second),
@@ -344,6 +350,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			userAgent:     ptr("Mozilla/5.0"),
 			referrer:      ptr("news.ycombinator.com"),
 			country:       ptr("GB"),
+			utmSource:     ptr("hn"),
 			readTimeMS:    30000,
 			scrollPercent: 100,
 			createdAt:     base.Add(40 * time.Second),
@@ -354,6 +361,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			userAgent:     ptr("Safari/605"),
 			referrer:      nil,
 			country:       nil,
+			utmSource:     nil,
 			readTimeMS:    20000,
 			scrollPercent: 75,
 			createdAt:     base.Add(2*time.Minute + 5*time.Second),
@@ -364,6 +372,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			userAgent:     ptr("Firefox/130"),
 			referrer:      ptr("lobste.rs"),
 			country:       ptr("US"),
+			utmSource:     ptr("lobsters"),
 			readTimeMS:    60000,
 			scrollPercent: 95,
 			createdAt:     base.Add(1*time.Hour + 15*time.Minute),
@@ -374,6 +383,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			userAgent:     nil,
 			referrer:      nil,
 			country:       ptr("DE"),
+			utmSource:     nil,
 			readTimeMS:    5000,
 			scrollPercent: 20,
 			createdAt:     base.Add(27 * time.Hour),
@@ -384,6 +394,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			path:          "/blog/go-post/",
 			referrer:      ptr("old.example"),
 			country:       ptr("US"),
+			utmSource:     ptr("old"),
 			readTimeMS:    99999,
 			scrollPercent: 100,
 			createdAt:     base.Add(-1 * time.Second),
@@ -394,6 +405,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			path:          "/blog/go-post/",
 			referrer:      ptr("end.example"),
 			country:       ptr("US"),
+			utmSource:     ptr("end"),
 			readTimeMS:    99999,
 			scrollPercent: 100,
 			createdAt:     base.Add(48 * time.Hour),
@@ -445,6 +457,16 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		if !slices.Equal(stats.Countries, wantCountries) {
 			t.Errorf("Countries = %+v, want %+v", stats.Countries, wantCountries)
 		}
+
+		// Tie between "" (2) and "hn" (2) breaks alphabetically.
+		wantUTMSources := []ReadGroupStats{
+			{Value: "", Count: 2, AvgReadTimeMS: 12500, AvgScrollPercent: 47.5},
+			{Value: "hn", Count: 2, AvgReadTimeMS: 20000, AvgScrollPercent: 75},
+			{Value: "lobsters", Count: 1, AvgReadTimeMS: 60000, AvgScrollPercent: 95},
+		}
+		if !slices.Equal(stats.UTMSources, wantUTMSources) {
+			t.Errorf("UTMSources = %+v, want %+v", stats.UTMSources, wantUTMSources)
+		}
 	})
 
 	t.Run("GetReadStatsFiltered filtered by path and limit", func(t *testing.T) {
@@ -466,6 +488,9 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		if len(stats.Referrers) != 1 || stats.Referrers[0].Value != "news.ycombinator.com" {
 			t.Errorf("Referrers = %+v, want top referrer news.ycombinator.com", stats.Referrers)
 		}
+		if len(stats.UTMSources) != 1 || stats.UTMSources[0].Value != "hn" || stats.UTMSources[0].Count != 2 {
+			t.Errorf("UTMSources = %+v, want top utm_source hn (count 2)", stats.UTMSources)
+		}
 	})
 
 	t.Run("GetReadStatsFiltered empty range", func(t *testing.T) {
@@ -480,7 +505,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		if stats.TotalReads != 0 || stats.AvgReadTimeMS != 0 || stats.MinReadTimeMS != 0 || stats.MaxReadTimeMS != 0 || stats.AvgScrollPercent != 0 {
 			t.Errorf("expected zero summary for empty range, got %+v", stats)
 		}
-		if stats.Pages == nil || len(stats.Pages) != 0 || stats.Referrers == nil || len(stats.Referrers) != 0 || stats.Countries == nil || len(stats.Countries) != 0 {
+		if stats.Pages == nil || len(stats.Pages) != 0 || stats.Referrers == nil || len(stats.Referrers) != 0 || stats.Countries == nil || len(stats.Countries) != 0 || stats.UTMSources == nil || len(stats.UTMSources) != 0 {
 			t.Errorf("expected non-nil empty slices, got %+v", stats)
 		}
 	})
@@ -556,22 +581,23 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		if len(all) != 3 {
 			t.Fatalf("len(reads) = %d, want 3", len(all))
 		}
-		if all[0].RequestID != "rd5" || all[1].RequestID != "rd4" || all[2].RequestID != "rd3" {
-			t.Errorf("unexpected newest-first order: %+v", all)
+		if all[0].RequestID != "rd5" || all[0].UTMSource != "" || all[1].RequestID != "rd4" || all[1].UTMSource != "lobsters" || all[2].RequestID != "rd3" || all[2].UTMSource != "" {
+			t.Errorf("unexpected newest-first order or utm_source: %+v", all)
 		}
 
 		directNoCountry, err := ro.ListReads(ctx, ListReadsFilter{
-			Since:    since,
-			Until:    until,
-			Referrer: ptr(""),
-			Country:  ptr(""),
-			Limit:    10,
+			Since:     since,
+			Until:     until,
+			Referrer:  ptr(""),
+			Country:   ptr(""),
+			UTMSource: ptr(""),
+			Limit:     10,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(directNoCountry) != 1 || directNoCountry[0].RequestID != "rd3" {
-			t.Errorf("direct/no-country reads = %+v, want [rd3]", directNoCountry)
+			t.Errorf("direct/no-country/no-utm reads = %+v, want [rd3]", directNoCountry)
 		}
 
 		filtered, err := ro.ListReads(ctx, ListReadsFilter{
@@ -580,6 +606,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			Path:             ptr("/blog/go-post/"),
 			Referrer:         ptr("news.ycombinator.com"),
 			Country:          ptr("US"),
+			UTMSource:        ptr("hn"),
 			MinReadTimeMS:    ptr(10000),
 			MinScrollPercent: ptr(50),
 			Limit:            10,
@@ -587,8 +614,21 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(filtered) != 1 || filtered[0].RequestID != "rd1" || filtered[0].ReadTimeMS != 10000 || filtered[0].ScrollPercent != 50 {
-			t.Errorf("filtered reads = %+v, want single rd1 with metrics", filtered)
+		if len(filtered) != 1 || filtered[0].RequestID != "rd1" || filtered[0].UTMSource != "hn" || filtered[0].ReadTimeMS != 10000 || filtered[0].ScrollPercent != 50 {
+			t.Errorf("filtered reads = %+v, want single rd1 with metrics and utm_source", filtered)
+		}
+
+		byUTMSource, err := ro.ListReads(ctx, ListReadsFilter{
+			Since:     since,
+			Until:     until,
+			UTMSource: ptr("lobsters"),
+			Limit:     10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(byUTMSource) != 1 || byUTMSource[0].RequestID != "rd4" {
+			t.Errorf("utm_source reads = %+v, want [rd4]", byUTMSource)
 		}
 
 		deepReads, err := ro.ListReads(ctx, ListReadsFilter{

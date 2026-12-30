@@ -52,6 +52,7 @@ type ReadStatsFiltered struct {
 	Pages            []ReadGroupStats `json:"pages"`
 	Referrers        []ReadGroupStats `json:"referrers"`
 	Countries        []ReadGroupStats `json:"countries"`
+	UTMSources       []ReadGroupStats `json:"utm_sources"`
 }
 
 type ReadStatsFilter struct {
@@ -81,6 +82,7 @@ type ListReadsFilter struct {
 	Path             *string
 	Referrer         *string
 	Country          *string
+	UTMSource        *string
 	MinReadTimeMS    *int
 	MinScrollPercent *int
 	Limit            int
@@ -93,6 +95,7 @@ type ReadRecord struct {
 	UserAgent     string    `json:"user_agent,omitempty"`
 	Referrer      string    `json:"referrer,omitempty"`
 	Country       string    `json:"country,omitempty"`
+	UTMSource     string    `json:"utm_source,omitempty"`
 	ReadTimeMS    int       `json:"read_time_ms"`
 	ScrollPercent int       `json:"scroll_percent"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -100,9 +103,10 @@ type ReadRecord struct {
 
 func (s *Store) GetReadStatsFiltered(ctx context.Context, filter ReadStatsFilter) (ReadStatsFiltered, error) {
 	stats := ReadStatsFiltered{
-		Pages:     []ReadGroupStats{},
-		Referrers: []ReadGroupStats{},
-		Countries: []ReadGroupStats{},
+		Pages:      []ReadGroupStats{},
+		Referrers:  []ReadGroupStats{},
+		Countries:  []ReadGroupStats{},
+		UTMSources: []ReadGroupStats{},
 	}
 
 	limit := filter.Limit
@@ -136,6 +140,7 @@ func (s *Store) GetReadStatsFiltered(ctx context.Context, filter ReadStatsFilter
 		{"path", &stats.Pages},
 		{"referrer", &stats.Referrers},
 		{"country", &stats.Countries},
+		{"utm_source", &stats.UTMSources},
 	}
 
 	for _, group := range groups {
@@ -194,17 +199,18 @@ func (s *Store) ListReads(ctx context.Context, filter ListReadsFilter) ([]ReadRe
 		andPath(filter.Path).
 		andCoalescedEq("referrer", filter.Referrer).
 		andCoalescedEq("country", filter.Country).
+		andCoalescedEq("utm_source", filter.UTMSource).
 		andMinInt("read_time_ms", filter.MinReadTimeMS).
 		andMinInt("scroll_percent", filter.MinScrollPercent)
 
-	query := `SELECT id, request_id, path, COALESCE(user_agent, ''), COALESCE(referrer, ''), COALESCE(country, ''), CAST(read_time_ms AS INTEGER), CAST(scroll_percent AS INTEGER), created_at
+	query := `SELECT id, request_id, path, COALESCE(user_agent, ''), COALESCE(referrer, ''), COALESCE(country, ''), COALESCE(utm_source, ''), CAST(read_time_ms AS INTEGER), CAST(scroll_percent AS INTEGER), created_at
 		FROM reads WHERE ` + w.clause() + `
 		ORDER BY created_at DESC, id DESC LIMIT ?`
 
 	return queryRows(ctx, s.db, "reads", query, w.queryArgs(limit), func(rows *sql.Rows) (ReadRecord, error) {
 		var r ReadRecord
 		var createdStr string
-		if err := rows.Scan(&r.ID, &r.RequestID, &r.Path, &r.UserAgent, &r.Referrer, &r.Country, &r.ReadTimeMS, &r.ScrollPercent, &createdStr); err != nil {
+		if err := rows.Scan(&r.ID, &r.RequestID, &r.Path, &r.UserAgent, &r.Referrer, &r.Country, &r.UTMSource, &r.ReadTimeMS, &r.ScrollPercent, &createdStr); err != nil {
 			return ReadRecord{}, err
 		}
 		createdAt, err := time.Parse(time.RFC3339Nano, createdStr)

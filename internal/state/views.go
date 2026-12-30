@@ -33,11 +33,12 @@ type StatusCount struct {
 }
 
 type ViewStats struct {
-	Pages     []ViewCount   `json:"pages"`
-	Referrers []ViewCount   `json:"referrers"`
-	Countries []ViewCount   `json:"countries"`
-	Errors    []ViewCount   `json:"errors"`
-	Statuses  []StatusCount `json:"statuses"`
+	Pages      []ViewCount   `json:"pages"`
+	Referrers  []ViewCount   `json:"referrers"`
+	Countries  []ViewCount   `json:"countries"`
+	UTMSources []ViewCount   `json:"utm_sources"`
+	Errors     []ViewCount   `json:"errors"`
+	Statuses   []StatusCount `json:"statuses"`
 }
 
 type ViewStatsFilter struct {
@@ -62,13 +63,14 @@ type ViewBucket struct {
 }
 
 type ListViewsFilter struct {
-	Since    time.Time
-	Until    time.Time
-	Path     *string
-	Referrer *string
-	Country  *string
-	Status   *int
-	Limit    int
+	Since     time.Time
+	Until     time.Time
+	Path      *string
+	Referrer  *string
+	Country   *string
+	UTMSource *string
+	Status    *int
+	Limit     int
 }
 
 type ViewRecord struct {
@@ -78,6 +80,7 @@ type ViewRecord struct {
 	UserAgent string    `json:"user_agent,omitempty"`
 	Referrer  string    `json:"referrer,omitempty"`
 	Country   string    `json:"country,omitempty"`
+	UTMSource string    `json:"utm_source,omitempty"`
 	Status    int       `json:"status,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -92,11 +95,12 @@ func (s *Store) GetViewStats(ctx context.Context, since, until time.Time) (ViewS
 
 func (s *Store) GetViewStatsFiltered(ctx context.Context, filter ViewStatsFilter) (ViewStats, error) {
 	stats := ViewStats{
-		Pages:     []ViewCount{},
-		Referrers: []ViewCount{},
-		Countries: []ViewCount{},
-		Errors:    []ViewCount{},
-		Statuses:  []StatusCount{},
+		Pages:      []ViewCount{},
+		Referrers:  []ViewCount{},
+		Countries:  []ViewCount{},
+		UTMSources: []ViewCount{},
+		Errors:     []ViewCount{},
+		Statuses:   []StatusCount{},
 	}
 
 	limit := filter.Limit
@@ -114,6 +118,7 @@ func (s *Store) GetViewStatsFiltered(ctx context.Context, filter ViewStatsFilter
 		{"path", 400, 600, true, &stats.Errors},
 		{"referrer", 200, 300, false, &stats.Referrers},
 		{"country", 200, 300, false, &stats.Countries},
+		{"utm_source", 200, 300, false, &stats.UTMSources},
 	}
 
 	for _, group := range groups {
@@ -222,16 +227,17 @@ func (s *Store) ListViews(ctx context.Context, filter ListViewsFilter) ([]ViewRe
 		andPath(filter.Path).
 		andCoalescedEq("referrer", filter.Referrer).
 		andCoalescedEq("country", filter.Country).
+		andCoalescedEq("utm_source", filter.UTMSource).
 		andIntEq("status", filter.Status)
 
-	query := `SELECT id, request_id, path, COALESCE(user_agent, ''), COALESCE(referrer, ''), COALESCE(country, ''), COALESCE(status, 0), created_at
+	query := `SELECT id, request_id, path, COALESCE(user_agent, ''), COALESCE(referrer, ''), COALESCE(country, ''), COALESCE(utm_source, ''), COALESCE(status, 0), created_at
 		FROM views WHERE ` + w.clause() + `
 		ORDER BY created_at DESC, id DESC LIMIT ?`
 
 	return queryRows(ctx, s.db, "views", query, w.queryArgs(limit), func(rows *sql.Rows) (ViewRecord, error) {
 		var v ViewRecord
 		var createdStr string
-		if err := rows.Scan(&v.ID, &v.RequestID, &v.Path, &v.UserAgent, &v.Referrer, &v.Country, &v.Status, &createdStr); err != nil {
+		if err := rows.Scan(&v.ID, &v.RequestID, &v.Path, &v.UserAgent, &v.Referrer, &v.Country, &v.UTMSource, &v.Status, &createdStr); err != nil {
 			return ViewRecord{}, err
 		}
 		createdAt, err := time.Parse(time.RFC3339Nano, createdStr)

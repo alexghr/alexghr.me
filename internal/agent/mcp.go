@@ -43,7 +43,7 @@ func NewMCPHandler(store *state.Store, token string) (http.Handler, error) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_view_stats",
-		Description: "Get aggregated view statistics (top pages, referrers, countries, HTTP status totals, and 4xx/5xx errors) for a time range, optionally filtered by path or status code.",
+		Description: "Get aggregated view statistics (top pages, referrers, countries, UTM sources, HTTP status totals, and 4xx/5xx errors) for a time range, optionally filtered by path or status code.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.GetViewStats)
 
@@ -61,13 +61,13 @@ func NewMCPHandler(store *state.Store, token string) (http.Handler, error) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_views",
-		Description: "List filtered raw page view rows (newest first, capped at 200) for a time range, optionally filtered by path, referrer, country, or HTTP status code.",
+		Description: "List filtered raw page view rows (newest first, capped at 200) for a time range, optionally filtered by path, referrer, country, UTM source, or HTTP status code.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.ListViews)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "get_read_stats",
-		Description: "Get aggregated read-tracking statistics (total reads, read time and scroll percentage summaries, and top pages, referrers, and countries with average read time and scroll percentage) for a time range, optionally filtered by path.",
+		Description: "Get aggregated read-tracking statistics (total reads, read time and scroll percentage summaries, and top pages, referrers, countries, and UTM sources with average read time and scroll percentage) for a time range, optionally filtered by path.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.GetReadStats)
 
@@ -79,7 +79,7 @@ func NewMCPHandler(store *state.Store, token string) (http.Handler, error) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_reads",
-		Description: "List filtered raw read-tracking rows (newest first, capped at 200) for a time range, optionally filtered by path, referrer, country, minimum read duration, or minimum scroll percentage.",
+		Description: "List filtered raw read-tracking rows (newest first, capped at 200) for a time range, optionally filtered by path, referrer, country, UTM source, minimum read duration, or minimum scroll percentage.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, h.ListReads)
 
@@ -222,13 +222,14 @@ type GetViewStatsInput struct {
 }
 
 type GetViewStatsOutput struct {
-	Since     time.Time           `json:"since"`
-	Until     time.Time           `json:"until"`
-	Pages     []state.ViewCount   `json:"pages"`
-	Referrers []state.ViewCount   `json:"referrers"`
-	Countries []state.ViewCount   `json:"countries"`
-	Errors    []state.ViewCount   `json:"errors"`
-	Statuses  []state.StatusCount `json:"statuses"`
+	Since      time.Time           `json:"since"`
+	Until      time.Time           `json:"until"`
+	Pages      []state.ViewCount   `json:"pages"`
+	Referrers  []state.ViewCount   `json:"referrers"`
+	Countries  []state.ViewCount   `json:"countries"`
+	UTMSources []state.ViewCount   `json:"utm_sources"`
+	Errors     []state.ViewCount   `json:"errors"`
+	Statuses   []state.StatusCount `json:"statuses"`
 }
 
 func (h *handler) GetViewStats(ctx context.Context, r *mcp.CallToolRequest, input GetViewStatsInput) (
@@ -261,13 +262,14 @@ func (h *handler) GetViewStats(ctx context.Context, r *mcp.CallToolRequest, inpu
 	}
 
 	return nil, GetViewStatsOutput{
-		Since:     since,
-		Until:     until,
-		Pages:     stats.Pages,
-		Referrers: stats.Referrers,
-		Countries: stats.Countries,
-		Errors:    stats.Errors,
-		Statuses:  stats.Statuses,
+		Since:      since,
+		Until:      until,
+		Pages:      stats.Pages,
+		Referrers:  stats.Referrers,
+		Countries:  stats.Countries,
+		UTMSources: stats.UTMSources,
+		Errors:     stats.Errors,
+		Statuses:   stats.Statuses,
 	}, nil
 }
 
@@ -369,13 +371,14 @@ func (h *handler) GetUserAgents(ctx context.Context, r *mcp.CallToolRequest, inp
 }
 
 type ListViewsInput struct {
-	Since    time.Time  `json:"since" jsonschema:"RFC3339 lower bound of the time range (inclusive)"`
-	Until    *time.Time `json:"until,omitempty" jsonschema:"RFC3339 upper bound of the time range (exclusive); defaults to now"`
-	Path     *string    `json:"path,omitempty" jsonschema:"optional exact path filter (e.g. /blog/my-post/)"`
-	Referrer *string    `json:"referrer,omitempty" jsonschema:"optional exact referrer hostname filter (empty string matches direct/missing referrer)"`
-	Country  *string    `json:"country,omitempty" jsonschema:"optional 2-letter ISO country code filter (empty string matches missing country)"`
-	Status   *int       `json:"status,omitempty" jsonschema:"optional HTTP status code filter (e.g. 200, 404)"`
-	Limit    *int       `json:"limit,omitempty" jsonschema:"maximum rows to return (default 50, max 200)"`
+	Since     time.Time  `json:"since" jsonschema:"RFC3339 lower bound of the time range (inclusive)"`
+	Until     *time.Time `json:"until,omitempty" jsonschema:"RFC3339 upper bound of the time range (exclusive); defaults to now"`
+	Path      *string    `json:"path,omitempty" jsonschema:"optional exact path filter (e.g. /blog/my-post/)"`
+	Referrer  *string    `json:"referrer,omitempty" jsonschema:"optional exact referrer hostname filter (empty string matches direct/missing referrer)"`
+	Country   *string    `json:"country,omitempty" jsonschema:"optional 2-letter ISO country code filter (empty string matches missing country)"`
+	UTMSource *string    `json:"utm_source,omitempty" jsonschema:"optional exact utm_source filter (empty string matches missing utm_source)"`
+	Status    *int       `json:"status,omitempty" jsonschema:"optional HTTP status code filter (e.g. 200, 404)"`
+	Limit     *int       `json:"limit,omitempty" jsonschema:"maximum rows to return (default 50, max 200)"`
 }
 
 type ListViewsOutput struct {
@@ -404,13 +407,14 @@ func (h *handler) ListViews(ctx context.Context, r *mcp.CallToolRequest, input L
 	defer cancel()
 
 	views, err := h.store.ListViews(queryCtx, state.ListViewsFilter{
-		Since:    since,
-		Until:    until,
-		Path:     input.Path,
-		Referrer: input.Referrer,
-		Country:  input.Country,
-		Status:   input.Status,
-		Limit:    limit + 1,
+		Since:     since,
+		Until:     until,
+		Path:      input.Path,
+		Referrer:  input.Referrer,
+		Country:   input.Country,
+		UTMSource: input.UTMSource,
+		Status:    input.Status,
+		Limit:     limit + 1,
 	})
 	if err != nil {
 		return nil, ListViewsOutput{}, err
@@ -444,6 +448,7 @@ type GetReadStatsOutput struct {
 	Pages            []state.ReadGroupStats `json:"pages"`
 	Referrers        []state.ReadGroupStats `json:"referrers"`
 	Countries        []state.ReadGroupStats `json:"countries"`
+	UTMSources       []state.ReadGroupStats `json:"utm_sources"`
 }
 
 func (h *handler) GetReadStats(ctx context.Context, r *mcp.CallToolRequest, input GetReadStatsInput) (
@@ -485,6 +490,7 @@ func (h *handler) GetReadStats(ctx context.Context, r *mcp.CallToolRequest, inpu
 		Pages:            stats.Pages,
 		Referrers:        stats.Referrers,
 		Countries:        stats.Countries,
+		UTMSources:       stats.UTMSources,
 	}, nil
 }
 
@@ -539,6 +545,7 @@ type ListReadsInput struct {
 	Path             *string    `json:"path,omitempty" jsonschema:"optional exact path filter (e.g. /blog/my-post/)"`
 	Referrer         *string    `json:"referrer,omitempty" jsonschema:"optional exact referrer hostname filter (empty string matches direct/missing referrer)"`
 	Country          *string    `json:"country,omitempty" jsonschema:"optional 2-letter ISO country code filter (empty string matches missing country)"`
+	UTMSource        *string    `json:"utm_source,omitempty" jsonschema:"optional exact utm_source filter (empty string matches missing utm_source)"`
 	MinReadTimeMS    *int       `json:"min_read_time_ms,omitempty" jsonschema:"optional minimum read duration in milliseconds (inclusive)"`
 	MinScrollPercent *int       `json:"min_scroll_percent,omitempty" jsonschema:"optional minimum scroll percentage (inclusive)"`
 	Limit            *int       `json:"limit,omitempty" jsonschema:"maximum rows to return (default 50, max 200)"`
@@ -582,6 +589,7 @@ func (h *handler) ListReads(ctx context.Context, r *mcp.CallToolRequest, input L
 		Path:             input.Path,
 		Referrer:         input.Referrer,
 		Country:          input.Country,
+		UTMSource:        input.UTMSource,
 		MinReadTimeMS:    input.MinReadTimeMS,
 		MinScrollPercent: input.MinScrollPercent,
 		Limit:            limit + 1,

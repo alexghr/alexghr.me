@@ -103,42 +103,42 @@ func setupMCPTestServer(t *testing.T) (*httptest.Server, *mcp.ClientSession, tim
 		t.Fatal(err)
 	}
 	for _, v := range []struct {
-		reqID, path string
-		ua, ref, cc any
-		status      int
-		createdAt   time.Time
+		reqID, path     string
+		ua, ref, cc, ut any
+		status          int
+		createdAt       time.Time
 	}{
-		{"v1", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "US", 200, base.Add(10 * time.Second)},
-		{"v2", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "GB", 200, base.Add(35 * time.Second)},
-		{"v3", "/blog/live-post/", "ClaudeBot/1.0", nil, nil, 200, base.Add(5 * time.Minute)},
-		{"v4", "/missing/", "ClaudeBot/1.0", "bad.referrer", "US", 404, base.Add(1*time.Hour + 10*time.Minute)},
-		{"v5", "/", "curl/8.0", nil, "DE", 200, base.Add(25 * time.Hour)},
+		{"v1", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "US", "hn", 200, base.Add(10 * time.Second)},
+		{"v2", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "GB", "hn", 200, base.Add(35 * time.Second)},
+		{"v3", "/blog/live-post/", "ClaudeBot/1.0", nil, nil, nil, 200, base.Add(5 * time.Minute)},
+		{"v4", "/missing/", "ClaudeBot/1.0", "bad.referrer", "US", "newsletter", 404, base.Add(1*time.Hour + 10*time.Minute)},
+		{"v5", "/", "curl/8.0", nil, "DE", "rss", 200, base.Add(25 * time.Hour)},
 	} {
 		if _, err := rawDB.ExecContext(ctx,
-			`INSERT INTO views(request_id, path, user_agent, referrer, country, status, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?)`,
-			v.reqID, v.path, v.ua, v.ref, v.cc, v.status, v.createdAt.UTC().Format(time.RFC3339),
+			`INSERT INTO views(request_id, path, user_agent, referrer, country, utm_source, status, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			v.reqID, v.path, v.ua, v.ref, v.cc, v.ut, v.status, v.createdAt.UTC().Format(time.RFC3339),
 		); err != nil {
 			rawDB.Close()
 			t.Fatalf("insert view %q: %v", v.reqID, err)
 		}
 	}
 	for _, rd := range []struct {
-		reqID, path   string
-		ua, ref, cc   any
-		readTimeMS    int
-		scrollPercent int
-		createdAt     time.Time
+		reqID, path     string
+		ua, ref, cc, ut any
+		readTimeMS      int
+		scrollPercent   int
+		createdAt       time.Time
 	}{
-		{"rd1", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "US", 10000, 60, base.Add(15 * time.Second)},
-		{"rd2", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "GB", 30000, 100, base.Add(45 * time.Second)},
-		{"rd3", "/blog/live-post/", "Safari/605", nil, nil, 20000, 80, base.Add(5 * time.Minute)},
-		{"rd4", "/", "Firefox/130", nil, "DE", 8000, 25, base.Add(25 * time.Hour)},
+		{"rd1", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "US", "hn", 10000, 60, base.Add(15 * time.Second)},
+		{"rd2", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "GB", "hn", 30000, 100, base.Add(45 * time.Second)},
+		{"rd3", "/blog/live-post/", "Safari/605", nil, nil, nil, 20000, 80, base.Add(5 * time.Minute)},
+		{"rd4", "/", "Firefox/130", nil, "DE", "rss", 8000, 25, base.Add(25 * time.Hour)},
 	} {
 		if _, err := rawDB.ExecContext(ctx,
-			`INSERT INTO reads(request_id, path, user_agent, referrer, country, read_time_ms, scroll_percent, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-			rd.reqID, rd.path, rd.ua, rd.ref, rd.cc, rd.readTimeMS, rd.scrollPercent, rd.createdAt.UTC().Format(time.RFC3339),
+			`INSERT INTO reads(request_id, path, user_agent, referrer, country, utm_source, read_time_ms, scroll_percent, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			rd.reqID, rd.path, rd.ua, rd.ref, rd.cc, rd.ut, rd.readTimeMS, rd.scrollPercent, rd.createdAt.UTC().Format(time.RFC3339),
 		); err != nil {
 			rawDB.Close()
 			t.Fatalf("insert read %q: %v", rd.reqID, err)
@@ -424,6 +424,14 @@ func TestMCPGetViewStats(t *testing.T) {
 	if len(out.Pages) != 2 || out.Pages[0].Value != "/blog/live-post/" || out.Pages[0].Count != 3 {
 		t.Errorf("unexpected Pages: %+v", out.Pages)
 	}
+	wantUTMSources := []state.ViewCount{
+		{Value: "hn", Count: 2},
+		{Value: "", Count: 1},
+		{Value: "rss", Count: 1},
+	}
+	if !slices.Equal(out.UTMSources, wantUTMSources) {
+		t.Errorf("UTMSources = %+v, want %+v", out.UTMSources, wantUTMSources)
+	}
 	if len(out.Errors) != 1 || out.Errors[0].Value != "/missing/" {
 		t.Errorf("unexpected Errors: %+v", out.Errors)
 	}
@@ -530,46 +538,48 @@ func TestMCPListViews(t *testing.T) {
 	if len(out.Views) != 2 || !out.Truncated {
 		t.Fatalf("got %d views (truncated=%v), want 2 (truncated=true)", len(out.Views), out.Truncated)
 	}
-	if out.Views[0].RequestID != "v5" || out.Views[1].RequestID != "v4" {
-		t.Errorf("unexpected view order: %+v", out.Views)
+	if out.Views[0].RequestID != "v5" || out.Views[0].UTMSource != "rss" || out.Views[1].RequestID != "v4" || out.Views[1].UTMSource != "newsletter" {
+		t.Errorf("unexpected view order or utm_source: %+v", out.Views)
 	}
 
-	// Filter by referrer, country, path, status.
+	// Filter by referrer, country, utm_source, path, status.
 	filteredRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "list_views",
 		Arguments: map[string]any{
-			"since":    base.Format(time.RFC3339),
-			"until":    base.Add(48 * time.Hour).Format(time.RFC3339),
-			"path":     "/blog/live-post/",
-			"referrer": "news.ycombinator.com",
-			"country":  "GB",
-			"status":   200,
+			"since":      base.Format(time.RFC3339),
+			"until":      base.Add(48 * time.Hour).Format(time.RFC3339),
+			"path":       "/blog/live-post/",
+			"referrer":   "news.ycombinator.com",
+			"country":    "GB",
+			"utm_source": "hn",
+			"status":     200,
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	filtered := decodeStructured[ListViewsOutput](t, filteredRes)
-	if filtered.Truncated || len(filtered.Views) != 1 || filtered.Views[0].RequestID != "v2" {
-		t.Errorf("filtered = %+v, want single view v2 (truncated=false)", filtered)
+	if filtered.Truncated || len(filtered.Views) != 1 || filtered.Views[0].RequestID != "v2" || filtered.Views[0].UTMSource != "hn" {
+		t.Errorf("filtered = %+v, want single view v2 with utm_source=hn (truncated=false)", filtered)
 	}
 
-	// Empty referrer/country matches NULL columns.
+	// Empty referrer/country/utm_source matches NULL columns.
 	emptyRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "list_views",
 		Arguments: map[string]any{
-			"since":    base.Format(time.RFC3339),
-			"until":    base.Add(48 * time.Hour).Format(time.RFC3339),
-			"referrer": "",
-			"country":  "",
+			"since":      base.Format(time.RFC3339),
+			"until":      base.Add(48 * time.Hour).Format(time.RFC3339),
+			"referrer":   "",
+			"country":    "",
+			"utm_source": "",
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	emptyOut := decodeStructured[ListViewsOutput](t, emptyRes)
-	if len(emptyOut.Views) != 1 || emptyOut.Views[0].RequestID != "v3" {
-		t.Errorf("empty referrer/country views = %+v, want [v3]", emptyOut.Views)
+	if len(emptyOut.Views) != 1 || emptyOut.Views[0].RequestID != "v3" || emptyOut.Views[0].UTMSource != "" {
+		t.Errorf("empty referrer/country/utm_source views = %+v, want [v3]", emptyOut.Views)
 	}
 }
 
@@ -657,6 +667,14 @@ func TestMCPGetReadStats(t *testing.T) {
 	if len(out.Pages) != 2 || out.Pages[0].Value != "/blog/live-post/" || out.Pages[0].Count != 3 || out.Pages[0].AvgReadTimeMS != 20000 || out.Pages[0].AvgScrollPercent != 80 {
 		t.Errorf("unexpected Pages: %+v", out.Pages)
 	}
+	wantUTMSources := []state.ReadGroupStats{
+		{Value: "hn", Count: 2, AvgReadTimeMS: 20000, AvgScrollPercent: 80},
+		{Value: "", Count: 1, AvgReadTimeMS: 20000, AvgScrollPercent: 80},
+		{Value: "rss", Count: 1, AvgReadTimeMS: 8000, AvgScrollPercent: 25},
+	}
+	if !slices.Equal(out.UTMSources, wantUTMSources) {
+		t.Errorf("UTMSources = %+v, want %+v", out.UTMSources, wantUTMSources)
+	}
 
 	// Filter by path.
 	filteredRes, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -673,6 +691,13 @@ func TestMCPGetReadStats(t *testing.T) {
 	filtered := decodeStructured[GetReadStatsOutput](t, filteredRes)
 	if filtered.TotalReads != 3 || filtered.MinReadTimeMS != 10000 || filtered.MaxReadTimeMS != 30000 {
 		t.Errorf("unexpected filtered stats: %+v", filtered)
+	}
+	wantFilteredUTMSources := []state.ReadGroupStats{
+		{Value: "hn", Count: 2, AvgReadTimeMS: 20000, AvgScrollPercent: 80},
+		{Value: "", Count: 1, AvgReadTimeMS: 20000, AvgScrollPercent: 80},
+	}
+	if !slices.Equal(filtered.UTMSources, wantFilteredUTMSources) {
+		t.Errorf("filtered UTMSources = %+v, want %+v", filtered.UTMSources, wantFilteredUTMSources)
 	}
 
 	assertStatsValidationErrors(t, ctx, session, "get_read_stats", base)
@@ -750,11 +775,11 @@ func TestMCPListReads(t *testing.T) {
 	if len(out.Reads) != 2 || !out.Truncated {
 		t.Fatalf("got %d reads (truncated=%v), want 2 (truncated=true)", len(out.Reads), out.Truncated)
 	}
-	if out.Reads[0].RequestID != "rd4" || out.Reads[1].RequestID != "rd3" {
-		t.Errorf("unexpected read order: %+v", out.Reads)
+	if out.Reads[0].RequestID != "rd4" || out.Reads[0].UTMSource != "rss" || out.Reads[1].RequestID != "rd3" || out.Reads[1].UTMSource != "" {
+		t.Errorf("unexpected read order or utm_source: %+v", out.Reads)
 	}
 
-	// Filter by path, referrer, country, min_read_time_ms, min_scroll_percent.
+	// Filter by path, referrer, country, utm_source, min_read_time_ms, min_scroll_percent.
 	filteredRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "list_reads",
 		Arguments: map[string]any{
@@ -763,6 +788,7 @@ func TestMCPListReads(t *testing.T) {
 			"path":               "/blog/live-post/",
 			"referrer":           "news.ycombinator.com",
 			"country":            "GB",
+			"utm_source":         "hn",
 			"min_read_time_ms":   20000,
 			"min_scroll_percent": 90,
 		},
@@ -771,26 +797,27 @@ func TestMCPListReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	filtered := decodeStructured[ListReadsOutput](t, filteredRes)
-	if filtered.Truncated || len(filtered.Reads) != 1 || filtered.Reads[0].RequestID != "rd2" {
-		t.Errorf("filtered = %+v, want single read rd2 (truncated=false)", filtered)
+	if filtered.Truncated || len(filtered.Reads) != 1 || filtered.Reads[0].RequestID != "rd2" || filtered.Reads[0].UTMSource != "hn" {
+		t.Errorf("filtered = %+v, want single read rd2 with utm_source=hn (truncated=false)", filtered)
 	}
 
-	// Empty referrer/country matches NULL columns.
+	// Empty referrer/country/utm_source matches NULL columns.
 	emptyRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "list_reads",
 		Arguments: map[string]any{
-			"since":    base.Format(time.RFC3339),
-			"until":    base.Add(48 * time.Hour).Format(time.RFC3339),
-			"referrer": "",
-			"country":  "",
+			"since":      base.Format(time.RFC3339),
+			"until":      base.Add(48 * time.Hour).Format(time.RFC3339),
+			"referrer":   "",
+			"country":    "",
+			"utm_source": "",
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	emptyOut := decodeStructured[ListReadsOutput](t, emptyRes)
-	if len(emptyOut.Reads) != 1 || emptyOut.Reads[0].RequestID != "rd3" {
-		t.Errorf("empty referrer/country reads = %+v, want [rd3]", emptyOut.Reads)
+	if len(emptyOut.Reads) != 1 || emptyOut.Reads[0].RequestID != "rd3" || emptyOut.Reads[0].UTMSource != "" {
+		t.Errorf("empty referrer/country/utm_source reads = %+v, want [rd3]", emptyOut.Reads)
 	}
 
 	// Validation errors.
