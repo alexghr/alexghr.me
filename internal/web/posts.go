@@ -88,7 +88,7 @@ func (h handler) servePosts(w http.ResponseWriter, r *http.Request) {
 		pageModel.Next = page + 1
 	}
 
-	h.renderPostPage(w, r, "posts", pageModel)
+	h.renderPage(w, r, "posts", pageModel)
 }
 
 func (h handler) servePost(onlyPublic bool) http.Handler {
@@ -135,7 +135,7 @@ func (h handler) servePost(onlyPublic bool) http.Handler {
 
 		canonical := h.publicURL.JoinPath("/blog/" + url.PathEscape(post.Slug) + "/").String()
 
-		h.renderPostPage(w, r, "post", postModel{
+		h.renderPage(w, r, "post", postModel{
 			model: model{
 				InstanceID:   h.id,
 				Debug:        h.debug,
@@ -184,22 +184,5 @@ func renderPostBody(post state.Post) (renderedPost, error) {
 
 	default:
 		return renderedPost{}, fmt.Errorf("unsupported post body type %q", post.BodyType)
-	}
-}
-
-func (h handler) renderPostPage(w http.ResponseWriter, r *http.Request, name string, data any) {
-	t, err := h.templates.get(name)
-	var page bytes.Buffer
-	if err == nil {
-		err = t.ExecuteTemplate(&page, "base", data)
-	}
-	if err != nil {
-		h.requestLogger(r).ErrorContext(r.Context(), "render post page", "template", name, "error", err)
-		h.renderError(w, r, "internal server error", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if _, err := page.WriteTo(w); err != nil {
-		h.requestLogger(r).ErrorContext(r.Context(), "write post page", "error", err)
 	}
 }

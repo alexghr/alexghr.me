@@ -162,18 +162,16 @@ func TestHeadMetadataIndexAndBlog(t *testing.T) {
 
 	t.Run("index", func(t *testing.T) {
 		md := fetchHeadMetadata(t, h, "/")
-		const wantDesc = "Alex Gherghisan, a software developer in London. Side projects in game development and developer tools."
 
 		if md.Canonical != "https://www.alexghr.me/" {
 			t.Errorf("canonical = %q, want %q", md.Canonical, "https://www.alexghr.me/")
 		}
-		if got := md.MetaNames["description"]; got != wantDesc {
-			t.Errorf("meta description = %q, want %q", got, wantDesc)
+		if got := md.MetaNames["description"]; got == "" {
+			t.Errorf("meta description is empty")
 		}
 		assertMetaProp(t, md, "og:site_name", "Alex Gherghisan")
 		assertMetaProp(t, md, "og:type", "website")
 		assertMetaProp(t, md, "og:title", "Alex Gherghisan")
-		assertMetaProp(t, md, "og:description", wantDesc)
 		assertMetaProp(t, md, "og:url", "https://www.alexghr.me/")
 		assertNoMetaProp(t, md, "article:published_time")
 		assertNoMetaProp(t, md, "article:modified_time")

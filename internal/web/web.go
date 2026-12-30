@@ -2,6 +2,7 @@ package web
 
 import (
 	"archive/zip"
+	"bytes"
 	"database/sql"
 	"embed"
 	"errors"
@@ -37,6 +38,13 @@ type model struct {
 	Debug        bool
 	CurrentPage  string
 	CanonicalURL string
+}
+
+const recentPostsLimit = 3
+
+type indexModel struct {
+	model
+	RecentPosts []state.PostMetadata
 }
 
 type HandlerOptions struct {
@@ -167,24 +175,47 @@ func redirectWithTrailingSlash(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) serveIndex(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	t, err := h.templates.get("index")
+	logger := h.requestLogger(r)
 
+	posts, err := h.store.ListPosts(r.Context(), state.ListPostsOptions{
+		Status: state.PostStatusPublished,
+		Limit:  recentPostsLimit,
+	})
 	if err != nil {
+		logger.ErrorContext(r.Context(), "list recent posts", "error", err)
 		h.renderError(w, r, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	m := model{
+	m := indexModel{
 		InstanceID:   h.id,
 		Debug:        h.debug,
 		CurrentPage:  "home",
 		CanonicalURL: h.publicURL.JoinPath("/").String(),
+		RecentPosts:  posts,
+	}
+
+	h.renderPage(w, r, "index", m)
+}
+
+func (h handler) renderPage(w http.ResponseWriter, r *http.Request, name string, data any) {
+	logger := h.requestLogger(r)
+
+	var page bytes.Buffer
+	t, err := h.templates.get(name)
+	if err == nil {
+		err = t.ExecuteTemplate(&page, "base", data)
+	}
+
+	if err != nil {
+		logger.ErrorContext(r.Context(), "render page", "template", name, "error", err)
+		h.renderError(w, r, "internal server error", http.StatusInternalServerError)
+		return
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := t.ExecuteTemplate(w, "base", m); err != nil {
-		h.requestLogger(r).ErrorContext(r.Context(), "serve index", "method", r.Method, "path", r.URL.Path, "error", err)
+	if _, err := page.WriteTo(w); err != nil {
+		h.requestLogger(r).ErrorContext(r.Context(), "write page", "template", name, "error", err)
 	}
 }
 

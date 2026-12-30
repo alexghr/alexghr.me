@@ -6,13 +6,28 @@
   </p>
 </header>
 
+{{if .RecentPosts}}
+<section>
+  <h2 id="writing">Recent writing</h2>
+  <ul class="recent-posts">
+    {{range .RecentPosts}}
+    <li>
+      <a href="/blog/{{.Slug}}/">{{.Title}}</a>
+      {{if not .PublishedAt.IsZero}}<time datetime="{{.PublishedAt.Format "2006-01-02"}}">{{.PublishedAt.Format "2 January 2006"}}</time>{{end}}
+    </li>
+    {{end}}
+  </ul>
+  <p class="all-posts"><a href="/blog/">All posts &rarr;</a></p>
+</section>
+{{end}}
+
 <section>
   <h2 id="agame">A game</h2>
   <p>
    Literally called “a game”. I don’t have a name for it yet. It’s a small running game I’m building to learn game development and new programming techniques. I’m using Rust and SDL3, building things “from scratch” in the spirit of <a rel="noopener" href="https://guide.handmadehero.org/">Handmade Hero</a>.
   </p>
   <p>
-    <a rel="noopener" href="https://www.alexghr.me/asset/518c7f33dac6a79f54bd5a4ed41d4aa334b8f3ba1f4a20b7bd75816044e5dc32/web/index.html">Play in the browser</a>
+    <a href="/asset/518c7f33dac6a79f54bd5a4ed41d4aa334b8f3ba1f4a20b7bd75816044e5dc32/web/index.html">Play in the browser</a>
   </p>
 </section>
 
@@ -33,6 +48,18 @@
   </p>
   <p>
     <a rel="noopener" href="https://github.com/alexghr/graphene">GitHub mirror</a>
+  </p>
+</section>
+
+<section>
+  <h2 id="about-this-website">About this website</h2>
+  <p>
+    Built by hand with Go, packaged with Nix and served from a computer in my house.
+  </p>
+  <p class="colophon-links">
+    <a href="/blog/rebuild2/">How I built it</a>
+    <span aria-hidden="true" class="separator">&middot;</span>
+    <a rel="noopener" href="https://github.com/alexghr/alexghr.me">Source code</a>
   </p>
 </section>
 {{end}}
