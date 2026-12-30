@@ -26,6 +26,16 @@ function getReferrer() {
   return "";
 }
 
+function getUtmSource() {
+  try {
+    const url = new URL(location.href);
+    const value = (url.searchParams.get("utm_source") ?? "").trim();
+    return value.slice(0, 128);
+  } catch {
+    return "";
+  }
+}
+
 function currentScrollBucket() {
   const el = document.scrollingElement ?? document.documentElement;
   if (!el || el.scrollHeight <= 0 || el.clientHeight <= 0) {
@@ -80,6 +90,7 @@ function flush() {
       path: location.pathname,
       readTime: Math.round(visibleMs),
       scrollPercent: maxScrollBucket,
+      utmSource: getUtmSource(),
     };
     const referrer = getReferrer();
     if (referrer) {

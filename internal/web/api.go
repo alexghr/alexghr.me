@@ -59,6 +59,7 @@ func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 		Referrer      string `json:"referrer"`
 		ReadTime      *int   `json:"readTime"`
 		ScrollPercent *int   `json:"scrollPercent"`
+		UTMSource     string `json:"utmSource"`
 	}
 
 	if err := json.Unmarshal(body, &read); err != nil {
@@ -116,7 +117,7 @@ func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 	}
 
 	readInit := state.ReadInit{
-		ViewInit:      h.getViewData(r, read.Path, read.Referrer),
+		ViewInit:      h.getViewData(r, read.Path, read.Referrer, read.UTMSource),
 		ReadTime:      *read.ReadTime,
 		ScrollPercent: *read.ScrollPercent,
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/alexghr/alexghr.me/internal/state"
 )
@@ -84,7 +85,16 @@ func parseReferrerHostname(raw string) *string {
 	return &host
 }
 
-func (h handler) getViewData(r *http.Request, path, referrer string) state.ViewInit {
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h handler) getViewData(r *http.Request, path, referrer, utmSource string) state.ViewInit {
 	reqID := h.requestID(r)
 
 	// trusted header
@@ -93,12 +103,22 @@ func (h handler) getViewData(r *http.Request, path, referrer string) state.ViewI
 		country = ""
 	}
 
+	utmSource = strings.TrimSpace(utmSource)
+	runes := []rune(utmSource)
+	if len(runes) > 128 {
+		utmSource = string(runes[:128])
+	}
+	if hasControlChar(utmSource) {
+		utmSource = ""
+	}
+
 	return state.ViewInit{
 		RequestID: reqID,
 		UserAgent: optionalString(r.UserAgent()),
 		Country:   optionalString(country),
 		Path:      path,
 		Referrer:  parseReferrerHostname(referrer),
+		UTMSource: optionalString(utmSource),
 	}
 }
 
@@ -110,7 +130,7 @@ func (h handler) trackView(next http.Handler) http.Handler {
 		}
 
 		logger := h.requestLogger(r)
-		view, err := h.store.InsertView(r.Context(), h.getViewData(r, r.URL.Path, r.Referer()))
+		view, err := h.store.InsertView(r.Context(), h.getViewData(r, r.URL.Path, r.Referer(), r.URL.Query().Get("utm_source")))
 		if err != nil {
 			logger.WarnContext(r.Context(), "failed to insert page view", "error", err)
 		}

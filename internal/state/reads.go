@@ -217,8 +217,8 @@ func (s *Store) ListReads(ctx context.Context, filter ListReadsFilter) ([]ReadRe
 }
 
 func (s *Store) InsertRead(ctx context.Context, read ReadInit) (*Read, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO reads(request_id, path, user_agent, referrer, country, read_time_ms, scroll_percent) VALUES(?, ?, ?, ?, ?, ?, ?)`,
-		read.RequestID, read.Path, read.UserAgent, read.Referrer, read.Country, read.ReadTime, read.ScrollPercent)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO reads(request_id, path, user_agent, referrer, country, read_time_ms, scroll_percent, utm_source) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		read.RequestID, read.Path, read.UserAgent, read.Referrer, read.Country, read.ReadTime, read.ScrollPercent, read.UTMSource)
 
 	if err != nil {
 		return nil, fmt.Errorf("insert read: %w", err)

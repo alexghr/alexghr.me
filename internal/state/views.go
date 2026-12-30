@@ -13,6 +13,7 @@ type ViewInit struct {
 	UserAgent *string
 	Referrer  *string
 	Country   *string
+	UTMSource *string
 }
 
 type View struct {
@@ -243,8 +244,8 @@ func (s *Store) ListViews(ctx context.Context, filter ListViewsFilter) ([]ViewRe
 }
 
 func (s *Store) InsertView(ctx context.Context, view ViewInit) (*View, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO views(request_id, path, user_agent, referrer, country) VALUES(?, ?, ?, ?, ?)`,
-		view.RequestID, view.Path, view.UserAgent, view.Referrer, view.Country)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO views(request_id, path, user_agent, referrer, country, utm_source) VALUES(?, ?, ?, ?, ?, ?)`,
+		view.RequestID, view.Path, view.UserAgent, view.Referrer, view.Country, view.UTMSource)
 
 	if err != nil {
 		return nil, fmt.Errorf("insert view: %w", err)
