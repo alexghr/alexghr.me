@@ -67,7 +67,7 @@ func (h handler) accessLog(next http.Handler) http.Handler {
 	})
 }
 
-func (h handler) getViewData(r *http.Request) state.ViewInit {
+func (h handler) getViewData(r *http.Request, path string) state.ViewInit {
 	reqID := h.requestID(r)
 
 	var referrer *string
@@ -85,7 +85,7 @@ func (h handler) getViewData(r *http.Request) state.ViewInit {
 		RequestID: reqID,
 		UserAgent: optionalString(r.UserAgent()),
 		Country:   optionalString(country),
-		Path:      r.URL.Path,
+		Path:      path,
 		Referrer:  referrer,
 	}
 }
@@ -98,7 +98,7 @@ func (h handler) trackView(next http.Handler) http.Handler {
 		}
 
 		logger := h.requestLogger(r)
-		view, err := h.store.InsertView(r.Context(), h.getViewData(r))
+		view, err := h.store.InsertView(r.Context(), h.getViewData(r, r.URL.Path))
 		if err != nil {
 			logger.WarnContext(r.Context(), "failed to insert page view", "error", err)
 		}

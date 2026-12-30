@@ -90,10 +90,11 @@ func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	readInit := state.ReadInit{ViewInit: h.getViewData(r)}
-	readInit.Path = read.Path
-	readInit.ReadTime = *read.ReadTime
-	readInit.ScrollPercent = *read.ScrollPercent
+	readInit := state.ReadInit{
+		ViewInit:      h.getViewData(r, read.Path),
+		ReadTime:      *read.ReadTime,
+		ScrollPercent: *read.ScrollPercent,
+	}
 
 	_, err = h.store.InsertRead(r.Context(), readInit)
 	if err != nil {

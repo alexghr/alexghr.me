@@ -3,6 +3,7 @@ package state
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"time"
@@ -63,7 +64,7 @@ type ReadStatsFilter struct {
 type ReadTimeseriesFilter struct {
 	Since       time.Time
 	Until       time.Time
-	Granularity ViewGranularity
+	Granularity Granularity
 	Path        *string
 }
 
@@ -81,7 +82,7 @@ type ListReadsFilter struct {
 	Referrer         *string
 	Country          *string
 	MinReadTimeMS    *int
-	MinScrollPercent *float64
+	MinScrollPercent *int
 	Limit            int
 }
 
@@ -93,7 +94,7 @@ type ReadRecord struct {
 	Referrer      string    `json:"referrer,omitempty"`
 	Country       string    `json:"country,omitempty"`
 	ReadTimeMS    int       `json:"read_time_ms"`
-	ScrollPercent float64   `json:"scroll_percent"`
+	ScrollPercent int       `json:"scroll_percent"`
 	CreatedAt     time.Time `json:"created_at"`
 }
 
@@ -109,22 +110,16 @@ func (s *Store) GetReadStatsFiltered(ctx context.Context, filter ReadStatsFilter
 		limit = 10
 	}
 
-	sinceStr := formatViewTimeBound(filter.Since)
-	untilStr := formatViewTimeBound(filter.Until)
+	w := newTimeRangeWhere(filter.Since, filter.Until).andPath(filter.Path)
 
 	summaryQuery := `SELECT COUNT(*),
 			COALESCE(AVG(read_time_ms), 0),
 			CAST(COALESCE(MIN(read_time_ms), 0) AS INTEGER),
 			CAST(COALESCE(MAX(read_time_ms), 0) AS INTEGER),
 			COALESCE(AVG(scroll_percent), 0)
-		FROM reads WHERE created_at >= ? AND created_at < ?`
-	summaryArgs := []any{sinceStr, untilStr}
-	if filter.Path != nil && *filter.Path != "" {
-		summaryQuery += ` AND path = ?`
-		summaryArgs = append(summaryArgs, *filter.Path)
-	}
+		FROM reads WHERE ` + w.clause()
 
-	if err := s.db.QueryRowContext(ctx, summaryQuery, summaryArgs...).Scan(
+	if err := s.db.QueryRowContext(ctx, summaryQuery, w.queryArgs()...).Scan(
 		&stats.TotalReads,
 		&stats.AvgReadTimeMS,
 		&stats.MinReadTimeMS,
@@ -145,91 +140,48 @@ func (s *Store) GetReadStatsFiltered(ctx context.Context, filter ReadStatsFilter
 
 	for _, group := range groups {
 		query := `SELECT COALESCE(` + group.column + `, ''), COUNT(*), COALESCE(AVG(read_time_ms), 0), COALESCE(AVG(scroll_percent), 0)
-			FROM reads WHERE created_at >= ? AND created_at < ?`
-		args := []any{sinceStr, untilStr}
+			FROM reads WHERE ` + w.clause() + `
+			GROUP BY COALESCE(` + group.column + `, '') ORDER BY COUNT(*) DESC, 1 ASC LIMIT ?`
 
-		if filter.Path != nil && *filter.Path != "" {
-			query += ` AND path = ?`
-			args = append(args, *filter.Path)
-		}
-
-		query += ` GROUP BY COALESCE(` + group.column + `, '') ORDER BY COUNT(*) DESC, 1 ASC LIMIT ?`
-		args = append(args, limit)
-
-		rows, err := s.db.QueryContext(ctx, query, args...)
-		if err != nil {
-			return ReadStatsFiltered{}, fmt.Errorf("query read %s stats: %w", group.column, err)
-		}
-
-		for rows.Next() {
+		items, err := queryRows(ctx, s.db, "read "+group.column+" stats", query, w.queryArgs(limit), func(rows *sql.Rows) (ReadGroupStats, error) {
 			var item ReadGroupStats
-			if err := rows.Scan(&item.Value, &item.Count, &item.AvgReadTimeMS, &item.AvgScrollPercent); err != nil {
-				rows.Close()
-				return ReadStatsFiltered{}, fmt.Errorf("scan read %s stats: %w", group.column, err)
-			}
-			*group.target = append(*group.target, item)
-		}
-		err = rows.Err()
-		rows.Close()
+			err := rows.Scan(&item.Value, &item.Count, &item.AvgReadTimeMS, &item.AvgScrollPercent)
+			return item, err
+		})
 		if err != nil {
-			return ReadStatsFiltered{}, fmt.Errorf("read %s stats: %w", group.column, err)
+			return ReadStatsFiltered{}, err
 		}
+		*group.target = items
 	}
 
 	return stats, nil
 }
 
 func (s *Store) GetReadTimeseries(ctx context.Context, filter ReadTimeseriesFilter) ([]ReadBucket, error) {
-	var format string
-	switch filter.Granularity {
-	case ViewGranularityMinute:
-		format = "%Y-%m-%dT%H:%M:00Z"
-	case ViewGranularityHour:
-		format = "%Y-%m-%dT%H:00:00Z"
-	case ViewGranularityDay:
-		format = "%Y-%m-%dT00:00:00Z"
-	default:
-		return nil, fmt.Errorf("invalid granularity %q", filter.Granularity)
+	format, err := filter.Granularity.sqliteFormat()
+	if err != nil {
+		return nil, err
 	}
 
-	sinceStr := formatViewTimeBound(filter.Since)
-	untilStr := formatViewTimeBound(filter.Until)
+	w := newTimeRangeWhere(filter.Since, filter.Until).andPath(filter.Path)
 
 	query := `SELECT strftime('` + format + `', created_at) AS bucket, COUNT(*), COALESCE(AVG(read_time_ms), 0), COALESCE(AVG(scroll_percent), 0)
-		FROM reads WHERE created_at >= ? AND created_at < ?`
-	args := []any{sinceStr, untilStr}
+		FROM reads WHERE ` + w.clause() + `
+		GROUP BY bucket ORDER BY bucket ASC`
 
-	if filter.Path != nil && *filter.Path != "" {
-		query += ` AND path = ?`
-		args = append(args, *filter.Path)
-	}
-	query += ` GROUP BY bucket ORDER BY bucket ASC`
-
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query read timeseries: %w", err)
-	}
-	defer rows.Close()
-
-	buckets := []ReadBucket{}
-	for rows.Next() {
+	return queryRows(ctx, s.db, "read timeseries", query, w.queryArgs(), func(rows *sql.Rows) (ReadBucket, error) {
 		var bucketStr string
 		var b ReadBucket
 		if err := rows.Scan(&bucketStr, &b.Count, &b.AvgReadTimeMS, &b.AvgScrollPercent); err != nil {
-			return nil, fmt.Errorf("scan read timeseries: %w", err)
+			return ReadBucket{}, err
 		}
 		bucketTime, err := time.Parse(time.RFC3339, bucketStr)
 		if err != nil {
-			return nil, fmt.Errorf("parse bucket %q: %w", bucketStr, err)
+			return ReadBucket{}, fmt.Errorf("parse bucket %q: %w", bucketStr, err)
 		}
 		b.Bucket = bucketTime
-		buckets = append(buckets, b)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read read timeseries: %w", err)
-	}
-
-	return buckets, nil
+		return b, nil
+	})
 }
 
 func (s *Store) ListReads(ctx context.Context, filter ListReadsFilter) ([]ReadRecord, error) {
@@ -238,61 +190,30 @@ func (s *Store) ListReads(ctx context.Context, filter ListReadsFilter) ([]ReadRe
 		limit = 50
 	}
 
-	sinceStr := formatViewTimeBound(filter.Since)
-	untilStr := formatViewTimeBound(filter.Until)
+	w := newTimeRangeWhere(filter.Since, filter.Until).
+		andPath(filter.Path).
+		andCoalescedEq("referrer", filter.Referrer).
+		andCoalescedEq("country", filter.Country).
+		andMinInt("read_time_ms", filter.MinReadTimeMS).
+		andMinInt("scroll_percent", filter.MinScrollPercent)
 
-	query := `SELECT id, request_id, path, COALESCE(user_agent, ''), COALESCE(referrer, ''), COALESCE(country, ''), CAST(read_time_ms AS INTEGER), scroll_percent, created_at
-		FROM reads WHERE created_at >= ? AND created_at < ?`
-	args := []any{sinceStr, untilStr}
+	query := `SELECT id, request_id, path, COALESCE(user_agent, ''), COALESCE(referrer, ''), COALESCE(country, ''), CAST(read_time_ms AS INTEGER), CAST(scroll_percent AS INTEGER), created_at
+		FROM reads WHERE ` + w.clause() + `
+		ORDER BY created_at DESC, id DESC LIMIT ?`
 
-	if filter.Path != nil && *filter.Path != "" {
-		query += ` AND path = ?`
-		args = append(args, *filter.Path)
-	}
-	if filter.Referrer != nil {
-		query += ` AND COALESCE(referrer, '') = ?`
-		args = append(args, *filter.Referrer)
-	}
-	if filter.Country != nil {
-		query += ` AND COALESCE(country, '') = ?`
-		args = append(args, *filter.Country)
-	}
-	if filter.MinReadTimeMS != nil {
-		query += ` AND read_time_ms >= ?`
-		args = append(args, *filter.MinReadTimeMS)
-	}
-	if filter.MinScrollPercent != nil {
-		query += ` AND scroll_percent >= ?`
-		args = append(args, *filter.MinScrollPercent)
-	}
-	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query reads: %w", err)
-	}
-	defer rows.Close()
-
-	reads := []ReadRecord{}
-	for rows.Next() {
+	return queryRows(ctx, s.db, "reads", query, w.queryArgs(limit), func(rows *sql.Rows) (ReadRecord, error) {
 		var r ReadRecord
 		var createdStr string
 		if err := rows.Scan(&r.ID, &r.RequestID, &r.Path, &r.UserAgent, &r.Referrer, &r.Country, &r.ReadTimeMS, &r.ScrollPercent, &createdStr); err != nil {
-			return nil, fmt.Errorf("scan read: %w", err)
+			return ReadRecord{}, err
 		}
 		createdAt, err := time.Parse(time.RFC3339Nano, createdStr)
 		if err != nil {
-			return nil, fmt.Errorf("parse read created_at %q: %w", createdStr, err)
+			return ReadRecord{}, fmt.Errorf("parse read created_at %q: %w", createdStr, err)
 		}
 		r.CreatedAt = createdAt
-		reads = append(reads, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read reads: %w", err)
-	}
-
-	return reads, nil
+		return r, nil
+	})
 }
 
 func (s *Store) InsertRead(ctx context.Context, read ReadInit) (*Read, error) {
@@ -314,8 +235,8 @@ func (s *Store) InsertRead(ctx context.Context, read ReadInit) (*Read, error) {
 func (s *Store) GetReadStats(ctx context.Context, since, until time.Time) (ReadStats, error) {
 	const pageLimit = 5
 
-	sinceStr := formatViewTimeBound(since)
-	untilStr := formatViewTimeBound(until)
+	sinceStr := formatTimeBound(since)
+	untilStr := formatTimeBound(until)
 
 	rows, err := s.db.QueryContext(ctx, `SELECT path, read_time_ms, scroll_percent
 		FROM reads

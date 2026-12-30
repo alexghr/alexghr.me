@@ -4,13 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"math"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 )
-
-func float64Ptr(f float64) *float64 { return &f }
 
 type seedRead struct {
 	requestID     string
@@ -19,25 +16,13 @@ type seedRead struct {
 	referrer      *string
 	country       *string
 	readTimeMS    int
-	scrollPercent float64
+	scrollPercent int
 	createdAt     time.Time
 }
 
-func seedReadsTestDB(t *testing.T, reads []seedRead) (*Store, *Store) {
+func seedReads(t *testing.T, rw *Store, reads []seedRead) {
 	t.Helper()
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "reads.sqlite3")
-
-	rw, err := Open(ctx, dbPath, 1, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { rw.Close() })
-
-	if err := rw.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-
 	for _, r := range reads {
 		_, err := rw.db.ExecContext(ctx,
 			`INSERT INTO reads(request_id, path, user_agent, referrer, country, read_time_ms, scroll_percent, created_at)
@@ -48,29 +33,18 @@ func seedReadsTestDB(t *testing.T, reads []seedRead) (*Store, *Store) {
 			t.Fatalf("seed read %q: %v", r.requestID, err)
 		}
 	}
+}
 
-	ro, err := Open(ctx, dbPath, 4, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ro.Close() })
-
+func seedReadsTestDB(t *testing.T, reads []seedRead) (*Store, *Store) {
+	t.Helper()
+	rw, ro := openTestStores(t)
+	seedReads(t, rw, reads)
 	return rw, ro
 }
 
 func TestInsertRead(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "reads.sqlite3")
-
-	rw, err := Open(ctx, dbPath, 1, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { rw.Close() })
-
-	if err := rw.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	rw, ro := openTestStores(t)
 
 	t.Run("table omits query and fragment columns", func(t *testing.T) {
 		rows, err := rw.db.QueryContext(ctx, `PRAGMA table_info(reads)`)
@@ -105,9 +79,9 @@ func TestInsertRead(t *testing.T) {
 			ViewInit: ViewInit{
 				RequestID: "req-1",
 				Path:      "/blog/hello/",
-				UserAgent: strPtr("Mozilla/5.0"),
-				Referrer:  strPtr("news.ycombinator.com"),
-				Country:   strPtr("GB"),
+				UserAgent: ptr("Mozilla/5.0"),
+				Referrer:  ptr("news.ycombinator.com"),
+				Country:   ptr("GB"),
 			},
 			ReadTime:      12500,
 			ScrollPercent: 75,
@@ -159,8 +133,8 @@ func TestInsertRead(t *testing.T) {
 			ViewInit: ViewInit{
 				RequestID: "req-2",
 				Path:      "/blog/minimal/",
-				UserAgent: strPtr("Mozilla/5.0"),
-				Referrer:  strPtr("example.com"),
+				UserAgent: ptr("Mozilla/5.0"),
+				Referrer:  ptr("example.com"),
 				Country:   nil,
 			},
 			ReadTime:      5000,
@@ -209,12 +183,6 @@ func TestInsertRead(t *testing.T) {
 	})
 
 	t.Run("read-only store rejects InsertRead", func(t *testing.T) {
-		ro, err := Open(ctx, dbPath, 1, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { ro.Close() })
-
 		if _, err := ro.InsertRead(ctx, ReadInit{
 			ViewInit:      ViewInit{RequestID: "req-ro", Path: "/blog/hello/"},
 			ReadTime:      5000,
@@ -227,22 +195,7 @@ func TestInsertRead(t *testing.T) {
 
 func TestGetReadStats(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "read-stats.sqlite3")
-
-	rw, err := Open(ctx, dbPath, 1, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { rw.Close() })
-	if err := rw.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	ro, err := Open(ctx, dbPath, 2, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ro.Close() })
+	rw, ro := openTestStores(t)
 
 	base := time.Date(2026, time.December, 20, 10, 0, 0, 0, time.UTC)
 	since := base
@@ -258,41 +211,23 @@ func TestGetReadStats(t *testing.T) {
 		}
 	})
 
-	type seedRead struct {
-		reqID         string
-		path          string
-		readTimeMS    int
-		scrollPercent int
-		createdAt     time.Time
-	}
-
-	seeds := []seedRead{
+	seedReads(t, rw, []seedRead{
 		// /blog/a/: 3 reads (times: 10s, 30s, 90s -> median 30s; scroll: 50, 75, 100 -> 2/3 completed)
-		{"r1", "/blog/a/", 10000, 50, base.Add(1 * time.Hour)},
-		{"r2", "/blog/a/", 90000, 100, base.Add(2 * time.Hour)},
-		{"r3", "/blog/a/", 30000, 75, base.Add(3 * time.Hour)},
+		{requestID: "r1", path: "/blog/a/", readTimeMS: 10000, scrollPercent: 50, createdAt: base.Add(1 * time.Hour)},
+		{requestID: "r2", path: "/blog/a/", readTimeMS: 90000, scrollPercent: 100, createdAt: base.Add(2 * time.Hour)},
+		{requestID: "r3", path: "/blog/a/", readTimeMS: 30000, scrollPercent: 75, createdAt: base.Add(3 * time.Hour)},
 		// /blog/b/: 2 reads (times: 20s, 40s -> median 30s; scroll: 25, 100 -> 1/2 completed)
-		{"r4", "/blog/b/", 20000, 25, base.Add(4 * time.Hour)},
-		{"r5", "/blog/b/", 40000, 100, base.Add(5 * time.Hour)},
+		{requestID: "r4", path: "/blog/b/", readTimeMS: 20000, scrollPercent: 25, createdAt: base.Add(4 * time.Hour)},
+		{requestID: "r5", path: "/blog/b/", readTimeMS: 40000, scrollPercent: 100, createdAt: base.Add(5 * time.Hour)},
 		// 4 more distinct pages with 1 read each to verify top-5 limit and tie-breaking
-		{"r6", "/blog/f/", 60000, 100, base.Add(6 * time.Hour)},
-		{"r7", "/blog/c/", 50000, 0, base.Add(7 * time.Hour)},
-		{"r8", "/blog/d/", 70000, 75, base.Add(8 * time.Hour)},
-		{"r9", "/blog/e/", 80000, 25, base.Add(9 * time.Hour)},
+		{requestID: "r6", path: "/blog/f/", readTimeMS: 60000, scrollPercent: 100, createdAt: base.Add(6 * time.Hour)},
+		{requestID: "r7", path: "/blog/c/", readTimeMS: 50000, scrollPercent: 0, createdAt: base.Add(7 * time.Hour)},
+		{requestID: "r8", path: "/blog/d/", readTimeMS: 70000, scrollPercent: 75, createdAt: base.Add(8 * time.Hour)},
+		{requestID: "r9", path: "/blog/e/", readTimeMS: 80000, scrollPercent: 25, createdAt: base.Add(9 * time.Hour)},
 		// Outside window: before since and at exact until (exclusive)
-		{"r-old", "/blog/a/", 5000, 0, base.Add(-1 * time.Second)},
-		{"r-end", "/blog/a/", 5000, 0, until},
-	}
-
-	for _, r := range seeds {
-		_, err := rw.db.ExecContext(ctx,
-			`INSERT INTO reads(request_id, path, read_time_ms, scroll_percent, created_at) VALUES(?, ?, ?, ?, ?)`,
-			r.reqID, r.path, r.readTimeMS, r.scrollPercent, r.createdAt.UTC().Format(time.RFC3339),
-		)
-		if err != nil {
-			t.Fatalf("seed read %q: %v", r.reqID, err)
-		}
-	}
+		{requestID: "r-old", path: "/blog/a/", readTimeMS: 5000, scrollPercent: 0, createdAt: base.Add(-1 * time.Second)},
+		{requestID: "r-end", path: "/blog/a/", readTimeMS: 5000, scrollPercent: 0, createdAt: until},
+	})
 
 	t.Run("aggregates count, median time, completion rate, and top 5 pages", func(t *testing.T) {
 		stats, err := ro.GetReadStats(ctx, since, until)
@@ -359,9 +294,9 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		{
 			requestID:     "rd1",
 			path:          "/blog/go-post/",
-			userAgent:     strPtr("Mozilla/5.0"),
-			referrer:      strPtr("news.ycombinator.com"),
-			country:       strPtr("US"),
+			userAgent:     ptr("Mozilla/5.0"),
+			referrer:      ptr("news.ycombinator.com"),
+			country:       ptr("US"),
 			readTimeMS:    10000,
 			scrollPercent: 50,
 			createdAt:     base.Add(10 * time.Second),
@@ -369,9 +304,9 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		{
 			requestID:     "rd2",
 			path:          "/blog/go-post/",
-			userAgent:     strPtr("Mozilla/5.0"),
-			referrer:      strPtr("news.ycombinator.com"),
-			country:       strPtr("GB"),
+			userAgent:     ptr("Mozilla/5.0"),
+			referrer:      ptr("news.ycombinator.com"),
+			country:       ptr("GB"),
 			readTimeMS:    30000,
 			scrollPercent: 100,
 			createdAt:     base.Add(40 * time.Second),
@@ -379,7 +314,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		{
 			requestID:     "rd3",
 			path:          "/blog/go-post/",
-			userAgent:     strPtr("Safari/605"),
+			userAgent:     ptr("Safari/605"),
 			referrer:      nil,
 			country:       nil,
 			readTimeMS:    20000,
@@ -389,9 +324,9 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		{
 			requestID:     "rd4",
 			path:          "/blog/other/",
-			userAgent:     strPtr("Firefox/130"),
-			referrer:      strPtr("lobste.rs"),
-			country:       strPtr("US"),
+			userAgent:     ptr("Firefox/130"),
+			referrer:      ptr("lobste.rs"),
+			country:       ptr("US"),
 			readTimeMS:    60000,
 			scrollPercent: 95,
 			createdAt:     base.Add(1*time.Hour + 15*time.Minute),
@@ -401,7 +336,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			path:          "/",
 			userAgent:     nil,
 			referrer:      nil,
-			country:       strPtr("DE"),
+			country:       ptr("DE"),
 			readTimeMS:    5000,
 			scrollPercent: 20,
 			createdAt:     base.Add(27 * time.Hour),
@@ -410,8 +345,8 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			// Outside window (before since)
 			requestID:     "rd-old",
 			path:          "/blog/go-post/",
-			referrer:      strPtr("old.example"),
-			country:       strPtr("US"),
+			referrer:      ptr("old.example"),
+			country:       ptr("US"),
 			readTimeMS:    99999,
 			scrollPercent: 100,
 			createdAt:     base.Add(-1 * time.Second),
@@ -420,8 +355,8 @@ func TestReadAnalyticsQueries(t *testing.T) {
 			// Outside window (at exact until bound, which is exclusive)
 			requestID:     "rd-end",
 			path:          "/blog/go-post/",
-			referrer:      strPtr("end.example"),
-			country:       strPtr("US"),
+			referrer:      ptr("end.example"),
+			country:       ptr("US"),
 			readTimeMS:    99999,
 			scrollPercent: 100,
 			createdAt:     base.Add(48 * time.Hour),
@@ -479,7 +414,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		stats, err := ro.GetReadStatsFiltered(ctx, ReadStatsFilter{
 			Since: since,
 			Until: until,
-			Path:  strPtr("/blog/go-post/"),
+			Path:  ptr("/blog/go-post/"),
 			Limit: 1,
 		})
 		if err != nil {
@@ -517,7 +452,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		minuteBuckets, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
 			Since:       since,
 			Until:       base.Add(10 * time.Minute),
-			Granularity: ViewGranularityMinute,
+			Granularity: GranularityMinute,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -533,7 +468,7 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		hourBuckets, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
 			Since:       since,
 			Until:       until,
-			Granularity: ViewGranularityHour,
+			Granularity: GranularityHour,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -550,8 +485,8 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		dayBuckets, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
 			Since:       since,
 			Until:       until,
-			Granularity: ViewGranularityDay,
-			Path:        strPtr("/blog/go-post/"),
+			Granularity: GranularityDay,
+			Path:        ptr("/blog/go-post/"),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -591,8 +526,8 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		directNoCountry, err := ro.ListReads(ctx, ListReadsFilter{
 			Since:    since,
 			Until:    until,
-			Referrer: strPtr(""),
-			Country:  strPtr(""),
+			Referrer: ptr(""),
+			Country:  ptr(""),
 			Limit:    10,
 		})
 		if err != nil {
@@ -605,11 +540,11 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		filtered, err := ro.ListReads(ctx, ListReadsFilter{
 			Since:            since,
 			Until:            until,
-			Path:             strPtr("/blog/go-post/"),
-			Referrer:         strPtr("news.ycombinator.com"),
-			Country:          strPtr("US"),
-			MinReadTimeMS:    intPtr(10000),
-			MinScrollPercent: float64Ptr(50),
+			Path:             ptr("/blog/go-post/"),
+			Referrer:         ptr("news.ycombinator.com"),
+			Country:          ptr("US"),
+			MinReadTimeMS:    ptr(10000),
+			MinScrollPercent: ptr(50),
 			Limit:            10,
 		})
 		if err != nil {
@@ -622,8 +557,8 @@ func TestReadAnalyticsQueries(t *testing.T) {
 		deepReads, err := ro.ListReads(ctx, ListReadsFilter{
 			Since:            since,
 			Until:            until,
-			MinReadTimeMS:    intPtr(25000),
-			MinScrollPercent: float64Ptr(90),
+			MinReadTimeMS:    ptr(25000),
+			MinScrollPercent: ptr(90),
 			Limit:            10,
 		})
 		if err != nil {
@@ -679,7 +614,7 @@ func TestReadFractionalTimeBounds(t *testing.T) {
 	buckets, err := ro.GetReadTimeseries(ctx, ReadTimeseriesFilter{
 		Since:       since,
 		Until:       until,
-		Granularity: ViewGranularityMinute,
+		Granularity: GranularityMinute,
 	})
 	if err != nil {
 		t.Fatal(err)

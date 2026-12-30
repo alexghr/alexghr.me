@@ -127,7 +127,7 @@ func setupMCPTestServer(t *testing.T) (*httptest.Server, *mcp.ClientSession, tim
 		reqID, path   string
 		ua, ref, cc   any
 		readTimeMS    int
-		scrollPercent float64
+		scrollPercent int
 		createdAt     time.Time
 	}{
 		{"rd1", "/blog/live-post/", "Mozilla/5.0", "news.ycombinator.com", "US", 10000, 60, base.Add(15 * time.Second)},
@@ -196,6 +196,69 @@ func decodeStructured[T any](t *testing.T, res *mcp.CallToolResult) T {
 		t.Fatalf("unmarshal structured content into %T: %v\nraw: %s", out, err, raw)
 	}
 	return out
+}
+
+func assertToolError(t *testing.T, ctx context.Context, session *mcp.ClientSession, toolName string, args map[string]any) {
+	t.Helper()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      toolName,
+		Arguments: args,
+	})
+	if err != nil {
+		t.Fatalf("protocol error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected IsError=true for %s(%v), got %+v", toolName, args, res.StructuredContent)
+	}
+}
+
+func assertStatsValidationErrors(t *testing.T, ctx context.Context, session *mcp.ClientSession, toolName string, base time.Time) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"until before since", map[string]any{
+			"since": base.Add(time.Hour).Format(time.RFC3339),
+			"until": base.Format(time.RFC3339),
+		}},
+		{"range exceeds 90 days", map[string]any{
+			"since": base.Format(time.RFC3339),
+			"until": base.Add(91 * 24 * time.Hour).Format(time.RFC3339),
+		}},
+		{"non-positive limit", map[string]any{
+			"since": base.Format(time.RFC3339),
+			"until": base.Add(time.Hour).Format(time.RFC3339),
+			"limit": 0,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertToolError(t, ctx, session, toolName, tc.args)
+		})
+	}
+}
+
+func assertTimeseriesValidationErrors(t *testing.T, ctx context.Context, session *mcp.ClientSession, toolName string, base time.Time) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"invalid granularity", map[string]any{
+			"since":       base.Format(time.RFC3339),
+			"until":       base.Add(time.Hour).Format(time.RFC3339),
+			"granularity": "week",
+		}},
+		{"minute exceeds 48h", map[string]any{
+			"since":       base.Format(time.RFC3339),
+			"until":       base.Add(49 * time.Hour).Format(time.RFC3339),
+			"granularity": "minute",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertToolError(t, ctx, session, toolName, tc.args)
+		})
+	}
 }
 
 func TestNewMCPHandlerValidation(t *testing.T) {
@@ -366,37 +429,7 @@ func TestMCPGetViewStats(t *testing.T) {
 	}
 
 	// Validation errors should return IsError=true.
-	for _, tc := range []struct {
-		name string
-		args map[string]any
-	}{
-		{"until before since", map[string]any{
-			"since": base.Add(time.Hour).Format(time.RFC3339),
-			"until": base.Format(time.RFC3339),
-		}},
-		{"range exceeds 90 days", map[string]any{
-			"since": base.Format(time.RFC3339),
-			"until": base.Add(91 * 24 * time.Hour).Format(time.RFC3339),
-		}},
-		{"non-positive limit", map[string]any{
-			"since": base.Format(time.RFC3339),
-			"until": base.Add(time.Hour).Format(time.RFC3339),
-			"limit": 0,
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-				Name:      "get_view_stats",
-				Arguments: tc.args,
-			})
-			if err != nil {
-				t.Fatalf("protocol error: %v", err)
-			}
-			if !errRes.IsError {
-				t.Fatalf("expected IsError=true for %s, got %+v", tc.name, errRes.StructuredContent)
-			}
-		})
-	}
+	assertStatsValidationErrors(t, ctx, session, "get_view_stats", base)
 }
 
 func TestMCPGetViewTimeseries(t *testing.T) {
@@ -449,34 +482,7 @@ func TestMCPGetViewTimeseries(t *testing.T) {
 	}
 
 	// Minute granularity rejects >48h ranges; invalid granularity rejected.
-	for _, tc := range []struct {
-		name string
-		args map[string]any
-	}{
-		{"invalid granularity", map[string]any{
-			"since":       base.Format(time.RFC3339),
-			"until":       base.Add(time.Hour).Format(time.RFC3339),
-			"granularity": "week",
-		}},
-		{"minute exceeds 48h", map[string]any{
-			"since":       base.Format(time.RFC3339),
-			"until":       base.Add(49 * time.Hour).Format(time.RFC3339),
-			"granularity": "minute",
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-				Name:      "get_view_timeseries",
-				Arguments: tc.args,
-			})
-			if err != nil {
-				t.Fatalf("protocol error: %v", err)
-			}
-			if !errRes.IsError {
-				t.Fatalf("expected IsError=true for %s", tc.name)
-			}
-		})
-	}
+	assertTimeseriesValidationErrors(t, ctx, session, "get_view_timeseries", base)
 }
 
 func TestMCPGetUserAgents(t *testing.T) {
@@ -625,18 +631,9 @@ func TestMCPListPosts(t *testing.T) {
 	}
 
 	// Invalid status returns tool error.
-	badRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "list_posts",
-		Arguments: map[string]any{
-			"status": "deleted",
-		},
+	assertToolError(t, ctx, session, "list_posts", map[string]any{
+		"status": "deleted",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !badRes.IsError {
-		t.Fatal("expected IsError=true for invalid post status")
-	}
 }
 
 func TestMCPGetReadStats(t *testing.T) {
@@ -678,37 +675,7 @@ func TestMCPGetReadStats(t *testing.T) {
 		t.Errorf("unexpected filtered stats: %+v", filtered)
 	}
 
-	for _, tc := range []struct {
-		name string
-		args map[string]any
-	}{
-		{"until before since", map[string]any{
-			"since": base.Add(time.Hour).Format(time.RFC3339),
-			"until": base.Format(time.RFC3339),
-		}},
-		{"range exceeds 90 days", map[string]any{
-			"since": base.Format(time.RFC3339),
-			"until": base.Add(91 * 24 * time.Hour).Format(time.RFC3339),
-		}},
-		{"non-positive limit", map[string]any{
-			"since": base.Format(time.RFC3339),
-			"until": base.Add(time.Hour).Format(time.RFC3339),
-			"limit": 0,
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-				Name:      "get_read_stats",
-				Arguments: tc.args,
-			})
-			if err != nil {
-				t.Fatalf("protocol error: %v", err)
-			}
-			if !errRes.IsError {
-				t.Fatalf("expected IsError=true for %s, got %+v", tc.name, errRes.StructuredContent)
-			}
-		})
-	}
+	assertStatsValidationErrors(t, ctx, session, "get_read_stats", base)
 }
 
 func TestMCPGetReadTimeseries(t *testing.T) {
@@ -760,34 +727,7 @@ func TestMCPGetReadTimeseries(t *testing.T) {
 		t.Errorf("day Buckets = %+v, want %+v", dayOut.Buckets, wantDay)
 	}
 
-	for _, tc := range []struct {
-		name string
-		args map[string]any
-	}{
-		{"invalid granularity", map[string]any{
-			"since":       base.Format(time.RFC3339),
-			"until":       base.Add(time.Hour).Format(time.RFC3339),
-			"granularity": "week",
-		}},
-		{"minute exceeds 48h", map[string]any{
-			"since":       base.Format(time.RFC3339),
-			"until":       base.Add(49 * time.Hour).Format(time.RFC3339),
-			"granularity": "minute",
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-				Name:      "get_read_timeseries",
-				Arguments: tc.args,
-			})
-			if err != nil {
-				t.Fatalf("protocol error: %v", err)
-			}
-			if !errRes.IsError {
-				t.Fatalf("expected IsError=true for %s", tc.name)
-			}
-		})
-	}
+	assertTimeseriesValidationErrors(t, ctx, session, "get_read_timeseries", base)
 }
 
 func TestMCPListReads(t *testing.T) {
@@ -870,16 +810,7 @@ func TestMCPListReads(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-				Name:      "list_reads",
-				Arguments: tc.args,
-			})
-			if err != nil {
-				t.Fatalf("protocol error: %v", err)
-			}
-			if !errRes.IsError {
-				t.Fatalf("expected IsError=true for %s", tc.name)
-			}
+			assertToolError(t, ctx, session, "list_reads", tc.args)
 		})
 	}
 }

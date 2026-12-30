@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -16,8 +15,7 @@ import (
 
 const (
 	defaultStatsLimit     = 10
-	defaultListViewsLimit = 50
-	defaultListReadsLimit = 50
+	defaultListLimit      = 50
 	defaultListPostsLimit = 200
 	maxLimit              = 200
 	maxTimeRange          = 90 * 24 * time.Hour
@@ -190,6 +188,31 @@ func resolveLimit(input *int, defaultLimit, capLimit int) (int, error) {
 	return min(*input, capLimit), nil
 }
 
+func resolveTimeseriesRange(since time.Time, until *time.Time, rawGranularity string) (time.Time, time.Time, state.Granularity, error) {
+	granularity := state.Granularity(rawGranularity)
+	if !granularity.Valid() {
+		return time.Time{}, time.Time{}, "", fmt.Errorf("invalid granularity %q: must be minute, hour, or day", rawGranularity)
+	}
+
+	maxRange := maxTimeRange
+	if granularity == state.GranularityMinute {
+		maxRange = maxMinuteTimeRange
+	}
+
+	s, u, err := resolveTimeRange(since, until, maxRange)
+	if err != nil {
+		return time.Time{}, time.Time{}, "", err
+	}
+	return s, u, granularity, nil
+}
+
+func truncate[T any](items []T, limit int) ([]T, bool) {
+	if len(items) > limit {
+		return items[:limit], true
+	}
+	return items, false
+}
+
 type GetViewStatsInput struct {
 	Since  time.Time  `json:"since" jsonschema:"RFC3339 lower bound of the time range (inclusive)"`
 	Until  *time.Time `json:"until,omitempty" jsonschema:"RFC3339 upper bound of the time range (exclusive); defaults to now"`
@@ -268,17 +291,7 @@ func (h *handler) GetViewTimeseries(ctx context.Context, r *mcp.CallToolRequest,
 	GetViewTimeseriesOutput,
 	error,
 ) {
-	granularity := state.ViewGranularity(input.Granularity)
-	if !granularity.Valid() {
-		return nil, GetViewTimeseriesOutput{}, fmt.Errorf("invalid granularity %q: must be minute, hour, or day", input.Granularity)
-	}
-
-	maxRange := maxTimeRange
-	if granularity == state.ViewGranularityMinute {
-		maxRange = maxMinuteTimeRange
-	}
-
-	since, until, err := resolveTimeRange(input.Since, input.Until, maxRange)
+	since, until, granularity, err := resolveTimeseriesRange(input.Since, input.Until, input.Granularity)
 	if err != nil {
 		return nil, GetViewTimeseriesOutput{}, err
 	}
@@ -382,7 +395,7 @@ func (h *handler) ListViews(ctx context.Context, r *mcp.CallToolRequest, input L
 		return nil, ListViewsOutput{}, err
 	}
 
-	limit, err := resolveLimit(input.Limit, defaultListViewsLimit, maxLimit)
+	limit, err := resolveLimit(input.Limit, defaultListLimit, maxLimit)
 	if err != nil {
 		return nil, ListViewsOutput{}, err
 	}
@@ -403,10 +416,7 @@ func (h *handler) ListViews(ctx context.Context, r *mcp.CallToolRequest, input L
 		return nil, ListViewsOutput{}, err
 	}
 
-	truncated := len(views) > limit
-	if truncated {
-		views = views[:limit]
-	}
+	views, truncated := truncate(views, limit)
 
 	return nil, ListViewsOutput{
 		Since:     since,
@@ -497,17 +507,7 @@ func (h *handler) GetReadTimeseries(ctx context.Context, r *mcp.CallToolRequest,
 	GetReadTimeseriesOutput,
 	error,
 ) {
-	granularity := state.ViewGranularity(input.Granularity)
-	if !granularity.Valid() {
-		return nil, GetReadTimeseriesOutput{}, fmt.Errorf("invalid granularity %q: must be minute, hour, or day", input.Granularity)
-	}
-
-	maxRange := maxTimeRange
-	if granularity == state.ViewGranularityMinute {
-		maxRange = maxMinuteTimeRange
-	}
-
-	since, until, err := resolveTimeRange(input.Since, input.Until, maxRange)
+	since, until, granularity, err := resolveTimeseriesRange(input.Since, input.Until, input.Granularity)
 	if err != nil {
 		return nil, GetReadTimeseriesOutput{}, err
 	}
@@ -540,7 +540,7 @@ type ListReadsInput struct {
 	Referrer         *string    `json:"referrer,omitempty" jsonschema:"optional exact referrer hostname filter (empty string matches direct/missing referrer)"`
 	Country          *string    `json:"country,omitempty" jsonschema:"optional 2-letter ISO country code filter (empty string matches missing country)"`
 	MinReadTimeMS    *int       `json:"min_read_time_ms,omitempty" jsonschema:"optional minimum read duration in milliseconds (inclusive)"`
-	MinScrollPercent *float64   `json:"min_scroll_percent,omitempty" jsonschema:"optional minimum scroll percentage (inclusive)"`
+	MinScrollPercent *int       `json:"min_scroll_percent,omitempty" jsonschema:"optional minimum scroll percentage (inclusive)"`
 	Limit            *int       `json:"limit,omitempty" jsonschema:"maximum rows to return (default 50, max 200)"`
 }
 
@@ -561,7 +561,7 @@ func (h *handler) ListReads(ctx context.Context, r *mcp.CallToolRequest, input L
 		return nil, ListReadsOutput{}, err
 	}
 
-	limit, err := resolveLimit(input.Limit, defaultListReadsLimit, maxLimit)
+	limit, err := resolveLimit(input.Limit, defaultListLimit, maxLimit)
 	if err != nil {
 		return nil, ListReadsOutput{}, err
 	}
@@ -569,8 +569,8 @@ func (h *handler) ListReads(ctx context.Context, r *mcp.CallToolRequest, input L
 	if input.MinReadTimeMS != nil && *input.MinReadTimeMS < 0 {
 		return nil, ListReadsOutput{}, fmt.Errorf("min_read_time_ms must be non-negative")
 	}
-	if input.MinScrollPercent != nil && (math.IsNaN(*input.MinScrollPercent) || math.IsInf(*input.MinScrollPercent, 0) || *input.MinScrollPercent < 0) {
-		return nil, ListReadsOutput{}, fmt.Errorf("min_scroll_percent must be a finite non-negative number")
+	if input.MinScrollPercent != nil && *input.MinScrollPercent < 0 {
+		return nil, ListReadsOutput{}, fmt.Errorf("min_scroll_percent must be non-negative")
 	}
 
 	queryCtx, cancel := context.WithTimeout(ctx, queryTimeout)
@@ -590,10 +590,7 @@ func (h *handler) ListReads(ctx context.Context, r *mcp.CallToolRequest, input L
 		return nil, ListReadsOutput{}, err
 	}
 
-	truncated := len(reads) > limit
-	if truncated {
-		reads = reads[:limit]
-	}
+	reads, truncated := truncate(reads, limit)
 
 	return nil, ListReadsOutput{
 		Since:     since,
@@ -653,10 +650,7 @@ func (h *handler) ListPosts(ctx context.Context, r *mcp.CallToolRequest, input L
 		return nil, ListPostsOutput{}, err
 	}
 
-	truncated := len(posts) > limit
-	if truncated {
-		posts = posts[:limit]
-	}
+	posts, truncated := truncate(posts, limit)
 
 	output := make([]PostMetadataOutput, len(posts))
 	for i, post := range posts {

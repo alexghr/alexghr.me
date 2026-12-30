@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -46,27 +47,10 @@ type ViewStatsFilter struct {
 	Limit  int
 }
 
-type ViewGranularity string
-
-const (
-	ViewGranularityMinute ViewGranularity = "minute"
-	ViewGranularityHour   ViewGranularity = "hour"
-	ViewGranularityDay    ViewGranularity = "day"
-)
-
-func (g ViewGranularity) Valid() bool {
-	switch g {
-	case ViewGranularityMinute, ViewGranularityHour, ViewGranularityDay:
-		return true
-	default:
-		return false
-	}
-}
-
 type ViewTimeseriesFilter struct {
 	Since       time.Time
 	Until       time.Time
-	Granularity ViewGranularity
+	Granularity Granularity
 	Path        *string
 	Status      *int
 }
@@ -97,14 +81,6 @@ type ViewRecord struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func formatViewTimeBound(t time.Time) string {
-	u := t.UTC()
-	if u.Nanosecond() > 0 {
-		u = u.Truncate(time.Second).Add(time.Second)
-	}
-	return u.Format(time.RFC3339)
-}
-
 func (s *Store) GetViewStats(ctx context.Context, since, until time.Time) (ViewStats, error) {
 	return s.GetViewStatsFiltered(ctx, ViewStatsFilter{
 		Since: since,
@@ -127,9 +103,6 @@ func (s *Store) GetViewStatsFiltered(ctx context.Context, filter ViewStatsFilter
 		limit = 5
 	}
 
-	sinceStr := formatViewTimeBound(filter.Since)
-	untilStr := formatViewTimeBound(filter.Until)
-
 	groups := []struct {
 		column               string
 		statusMin, statusMax int
@@ -143,142 +116,78 @@ func (s *Store) GetViewStatsFiltered(ctx context.Context, filter ViewStatsFilter
 	}
 
 	for _, group := range groups {
-		query := `SELECT COALESCE(` + group.column + `, ''), COUNT(*)
-			FROM views WHERE created_at >= ? AND created_at < ?`
-		args := []any{sinceStr, untilStr}
-
+		w := newTimeRangeWhere(filter.Since, filter.Until)
 		if filter.Status != nil {
 			if group.errorsOnly {
-				query += ` AND status >= ? AND status < ? AND status = ?`
-				args = append(args, group.statusMin, group.statusMax, *filter.Status)
+				w.and("status >= ? AND status < ? AND status = ?", group.statusMin, group.statusMax, *filter.Status)
 			} else {
-				query += ` AND status = ?`
-				args = append(args, *filter.Status)
+				w.andIntEq("status", filter.Status)
 			}
 		} else {
-			query += ` AND status >= ? AND status < ?`
-			args = append(args, group.statusMin, group.statusMax)
+			w.and("status >= ? AND status < ?", group.statusMin, group.statusMax)
 		}
+		w.andPath(filter.Path)
 
-		if filter.Path != nil && *filter.Path != "" {
-			query += ` AND path = ?`
-			args = append(args, *filter.Path)
-		}
+		query := `SELECT COALESCE(` + group.column + `, ''), COUNT(*)
+			FROM views WHERE ` + w.clause() + `
+			GROUP BY COALESCE(` + group.column + `, '') ORDER BY COUNT(*) DESC, 1 ASC LIMIT ?`
 
-		query += ` GROUP BY COALESCE(` + group.column + `, '') ORDER BY COUNT(*) DESC, 1 ASC LIMIT ?`
-		args = append(args, limit)
-
-		rows, err := s.db.QueryContext(ctx, query, args...)
-		if err != nil {
-			return ViewStats{}, fmt.Errorf("query %s stats: %w", group.column, err)
-		}
-
-		for rows.Next() {
+		items, err := queryRows(ctx, s.db, group.column+" stats", query, w.queryArgs(limit), func(rows *sql.Rows) (ViewCount, error) {
 			var count ViewCount
-			if err := rows.Scan(&count.Value, &count.Count); err != nil {
-				rows.Close()
-				return ViewStats{}, fmt.Errorf("scan %s stats: %w", group.column, err)
-			}
-			*group.target = append(*group.target, count)
-		}
-		err = rows.Err()
-		rows.Close()
+			err := rows.Scan(&count.Value, &count.Count)
+			return count, err
+		})
 		if err != nil {
-			return ViewStats{}, fmt.Errorf("read %s stats: %w", group.column, err)
+			return ViewStats{}, err
 		}
+		*group.target = items
 	}
 
-	statusQuery := `SELECT status, COUNT(*) FROM views WHERE created_at >= ? AND created_at < ? AND status IS NOT NULL`
-	statusArgs := []any{sinceStr, untilStr}
-	if filter.Path != nil && *filter.Path != "" {
-		statusQuery += ` AND path = ?`
-		statusArgs = append(statusArgs, *filter.Path)
-	}
-	if filter.Status != nil {
-		statusQuery += ` AND status = ?`
-		statusArgs = append(statusArgs, *filter.Status)
-	}
-	statusQuery += ` GROUP BY status ORDER BY COUNT(*) DESC, status ASC LIMIT ?`
-	statusArgs = append(statusArgs, limit)
+	sw := newTimeRangeWhere(filter.Since, filter.Until).
+		and("status IS NOT NULL").
+		andPath(filter.Path).
+		andIntEq("status", filter.Status)
 
-	rows, err := s.db.QueryContext(ctx, statusQuery, statusArgs...)
-	if err != nil {
-		return ViewStats{}, fmt.Errorf("query status stats: %w", err)
-	}
-	for rows.Next() {
+	statusQuery := `SELECT status, COUNT(*) FROM views WHERE ` + sw.clause() + ` GROUP BY status ORDER BY COUNT(*) DESC, status ASC LIMIT ?`
+	statuses, err := queryRows(ctx, s.db, "status stats", statusQuery, sw.queryArgs(limit), func(rows *sql.Rows) (StatusCount, error) {
 		var count StatusCount
-		if err := rows.Scan(&count.Status, &count.Count); err != nil {
-			rows.Close()
-			return ViewStats{}, fmt.Errorf("scan status stats: %w", err)
-		}
-		stats.Statuses = append(stats.Statuses, count)
-	}
-	err = rows.Err()
-	rows.Close()
+		err := rows.Scan(&count.Status, &count.Count)
+		return count, err
+	})
 	if err != nil {
-		return ViewStats{}, fmt.Errorf("read status stats: %w", err)
+		return ViewStats{}, err
 	}
+	stats.Statuses = statuses
 
 	return stats, nil
 }
 
 func (s *Store) GetViewTimeseries(ctx context.Context, filter ViewTimeseriesFilter) ([]ViewBucket, error) {
-	var format string
-	switch filter.Granularity {
-	case ViewGranularityMinute:
-		format = "%Y-%m-%dT%H:%M:00Z"
-	case ViewGranularityHour:
-		format = "%Y-%m-%dT%H:00:00Z"
-	case ViewGranularityDay:
-		format = "%Y-%m-%dT00:00:00Z"
-	default:
-		return nil, fmt.Errorf("invalid granularity %q", filter.Granularity)
+	format, err := filter.Granularity.sqliteFormat()
+	if err != nil {
+		return nil, err
 	}
 
-	sinceStr := formatViewTimeBound(filter.Since)
-	untilStr := formatViewTimeBound(filter.Until)
+	w := newTimeRangeWhere(filter.Since, filter.Until).
+		andPath(filter.Path).
+		andIntEq("status", filter.Status)
 
 	query := `SELECT strftime('` + format + `', created_at) AS bucket, COUNT(*)
-		FROM views WHERE created_at >= ? AND created_at < ?`
-	args := []any{sinceStr, untilStr}
+		FROM views WHERE ` + w.clause() + `
+		GROUP BY bucket ORDER BY bucket ASC`
 
-	if filter.Path != nil && *filter.Path != "" {
-		query += ` AND path = ?`
-		args = append(args, *filter.Path)
-	}
-	if filter.Status != nil {
-		query += ` AND status = ?`
-		args = append(args, *filter.Status)
-	}
-	query += ` GROUP BY bucket ORDER BY bucket ASC`
-
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query view timeseries: %w", err)
-	}
-	defer rows.Close()
-
-	buckets := []ViewBucket{}
-	for rows.Next() {
+	return queryRows(ctx, s.db, "view timeseries", query, w.queryArgs(), func(rows *sql.Rows) (ViewBucket, error) {
 		var bucketStr string
 		var count int
 		if err := rows.Scan(&bucketStr, &count); err != nil {
-			return nil, fmt.Errorf("scan view timeseries: %w", err)
+			return ViewBucket{}, err
 		}
 		bucketTime, err := time.Parse(time.RFC3339, bucketStr)
 		if err != nil {
-			return nil, fmt.Errorf("parse bucket %q: %w", bucketStr, err)
+			return ViewBucket{}, fmt.Errorf("parse bucket %q: %w", bucketStr, err)
 		}
-		buckets = append(buckets, ViewBucket{
-			Bucket: bucketTime,
-			Count:  count,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read view timeseries: %w", err)
-	}
-
-	return buckets, nil
+		return ViewBucket{Bucket: bucketTime, Count: count}, nil
+	})
 }
 
 func (s *Store) GetUserAgents(ctx context.Context, filter ViewStatsFilter) ([]ViewCount, error) {
@@ -287,43 +196,19 @@ func (s *Store) GetUserAgents(ctx context.Context, filter ViewStatsFilter) ([]Vi
 		limit = 10
 	}
 
-	sinceStr := formatViewTimeBound(filter.Since)
-	untilStr := formatViewTimeBound(filter.Until)
+	w := newTimeRangeWhere(filter.Since, filter.Until).
+		andPath(filter.Path).
+		andIntEq("status", filter.Status)
 
 	query := `SELECT COALESCE(user_agent, ''), COUNT(*)
-		FROM views WHERE created_at >= ? AND created_at < ?`
-	args := []any{sinceStr, untilStr}
+		FROM views WHERE ` + w.clause() + `
+		GROUP BY COALESCE(user_agent, '') ORDER BY COUNT(*) DESC, 1 ASC LIMIT ?`
 
-	if filter.Path != nil && *filter.Path != "" {
-		query += ` AND path = ?`
-		args = append(args, *filter.Path)
-	}
-	if filter.Status != nil {
-		query += ` AND status = ?`
-		args = append(args, *filter.Status)
-	}
-	query += ` GROUP BY COALESCE(user_agent, '') ORDER BY COUNT(*) DESC, 1 ASC LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query user agents: %w", err)
-	}
-	defer rows.Close()
-
-	agents := []ViewCount{}
-	for rows.Next() {
+	return queryRows(ctx, s.db, "user agents", query, w.queryArgs(limit), func(rows *sql.Rows) (ViewCount, error) {
 		var count ViewCount
-		if err := rows.Scan(&count.Value, &count.Count); err != nil {
-			return nil, fmt.Errorf("scan user agents: %w", err)
-		}
-		agents = append(agents, count)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read user agents: %w", err)
-	}
-
-	return agents, nil
+		err := rows.Scan(&count.Value, &count.Count)
+		return count, err
+	})
 }
 
 func (s *Store) ListViews(ctx context.Context, filter ListViewsFilter) ([]ViewRecord, error) {
@@ -332,57 +217,29 @@ func (s *Store) ListViews(ctx context.Context, filter ListViewsFilter) ([]ViewRe
 		limit = 50
 	}
 
-	sinceStr := formatViewTimeBound(filter.Since)
-	untilStr := formatViewTimeBound(filter.Until)
+	w := newTimeRangeWhere(filter.Since, filter.Until).
+		andPath(filter.Path).
+		andCoalescedEq("referrer", filter.Referrer).
+		andCoalescedEq("country", filter.Country).
+		andIntEq("status", filter.Status)
 
 	query := `SELECT id, request_id, path, COALESCE(user_agent, ''), COALESCE(referrer, ''), COALESCE(country, ''), COALESCE(status, 0), created_at
-		FROM views WHERE created_at >= ? AND created_at < ?`
-	args := []any{sinceStr, untilStr}
+		FROM views WHERE ` + w.clause() + `
+		ORDER BY created_at DESC, id DESC LIMIT ?`
 
-	if filter.Path != nil && *filter.Path != "" {
-		query += ` AND path = ?`
-		args = append(args, *filter.Path)
-	}
-	if filter.Referrer != nil {
-		query += ` AND COALESCE(referrer, '') = ?`
-		args = append(args, *filter.Referrer)
-	}
-	if filter.Country != nil {
-		query += ` AND COALESCE(country, '') = ?`
-		args = append(args, *filter.Country)
-	}
-	if filter.Status != nil {
-		query += ` AND status = ?`
-		args = append(args, *filter.Status)
-	}
-	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query views: %w", err)
-	}
-	defer rows.Close()
-
-	views := []ViewRecord{}
-	for rows.Next() {
+	return queryRows(ctx, s.db, "views", query, w.queryArgs(limit), func(rows *sql.Rows) (ViewRecord, error) {
 		var v ViewRecord
 		var createdStr string
 		if err := rows.Scan(&v.ID, &v.RequestID, &v.Path, &v.UserAgent, &v.Referrer, &v.Country, &v.Status, &createdStr); err != nil {
-			return nil, fmt.Errorf("scan view: %w", err)
+			return ViewRecord{}, err
 		}
 		createdAt, err := time.Parse(time.RFC3339Nano, createdStr)
 		if err != nil {
-			return nil, fmt.Errorf("parse view created_at %q: %w", createdStr, err)
+			return ViewRecord{}, fmt.Errorf("parse view created_at %q: %w", createdStr, err)
 		}
 		v.CreatedAt = createdAt
-		views = append(views, v)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read views: %w", err)
-	}
-
-	return views, nil
+		return v, nil
+	})
 }
 
 func (s *Store) InsertView(ctx context.Context, view ViewInit) (*View, error) {

@@ -2,14 +2,10 @@ package state
 
 import (
 	"context"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 )
-
-func strPtr(s string) *string { return &s }
-func intPtr(i int) *int       { return &i }
 
 type seedView struct {
 	requestID string
@@ -24,17 +20,7 @@ type seedView struct {
 func seedViewsTestDB(t *testing.T, views []seedView) (*Store, *Store) {
 	t.Helper()
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "views.sqlite3")
-
-	rw, err := Open(ctx, dbPath, 1, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { rw.Close() })
-
-	if err := rw.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	rw, ro := openTestStores(t)
 
 	for _, v := range views {
 		_, err := rw.db.ExecContext(ctx,
@@ -46,12 +32,6 @@ func seedViewsTestDB(t *testing.T, views []seedView) (*Store, *Store) {
 			t.Fatalf("seed view %q: %v", v.requestID, err)
 		}
 	}
-
-	ro, err := Open(ctx, dbPath, 4, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ro.Close() })
 
 	return rw, ro
 }
@@ -85,37 +65,37 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		{
 			requestID: "r1",
 			path:      "/blog/go-post/",
-			userAgent: strPtr("Mozilla/5.0"),
-			referrer:  strPtr("news.ycombinator.com"),
-			country:   strPtr("US"),
-			status:    intPtr(200),
+			userAgent: ptr("Mozilla/5.0"),
+			referrer:  ptr("news.ycombinator.com"),
+			country:   ptr("US"),
+			status:    ptr(200),
 			createdAt: base.Add(10 * time.Second),
 		},
 		{
 			requestID: "r2",
 			path:      "/blog/go-post/",
-			userAgent: strPtr("Mozilla/5.0"),
-			referrer:  strPtr("news.ycombinator.com"),
-			country:   strPtr("GB"),
-			status:    intPtr(200),
+			userAgent: ptr("Mozilla/5.0"),
+			referrer:  ptr("news.ycombinator.com"),
+			country:   ptr("GB"),
+			status:    ptr(200),
 			createdAt: base.Add(40 * time.Second),
 		},
 		{
 			requestID: "r3",
 			path:      "/blog/go-post/",
-			userAgent: strPtr("GPTBot/1.0"),
+			userAgent: ptr("GPTBot/1.0"),
 			referrer:  nil,
 			country:   nil,
-			status:    intPtr(200),
+			status:    ptr(200),
 			createdAt: base.Add(2*time.Minute + 5*time.Second),
 		},
 		{
 			requestID: "r4",
 			path:      "/missing",
-			userAgent: strPtr("GPTBot/1.0"),
-			referrer:  strPtr("example.com"),
-			country:   strPtr("US"),
-			status:    intPtr(404),
+			userAgent: ptr("GPTBot/1.0"),
+			referrer:  ptr("example.com"),
+			country:   ptr("US"),
+			status:    ptr(404),
 			createdAt: base.Add(1*time.Hour + 15*time.Minute),
 		},
 		{
@@ -123,28 +103,28 @@ func TestViewAnalyticsQueries(t *testing.T) {
 			path:      "/",
 			userAgent: nil,
 			referrer:  nil,
-			country:   strPtr("DE"),
-			status:    intPtr(200),
+			country:   ptr("DE"),
+			status:    ptr(200),
 			createdAt: base.Add(24*time.Hour + 3*time.Hour),
 		},
 		{
 			// Outside window (before since)
 			requestID: "r-old",
 			path:      "/blog/go-post/",
-			userAgent: strPtr("OldBot"),
-			referrer:  strPtr("old.example"),
-			country:   strPtr("US"),
-			status:    intPtr(200),
+			userAgent: ptr("OldBot"),
+			referrer:  ptr("old.example"),
+			country:   ptr("US"),
+			status:    ptr(200),
 			createdAt: base.Add(-1 * time.Second),
 		},
 		{
 			// Outside window (at exact until bound, which is exclusive)
 			requestID: "r-end",
 			path:      "/blog/go-post/",
-			userAgent: strPtr("EndBot"),
-			referrer:  strPtr("end.example"),
-			country:   strPtr("US"),
-			status:    intPtr(200),
+			userAgent: ptr("EndBot"),
+			referrer:  ptr("end.example"),
+			country:   ptr("US"),
+			status:    ptr(200),
 			createdAt: base.Add(48 * time.Hour),
 		},
 	})
@@ -190,7 +170,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		minuteBuckets, err := ro.GetViewTimeseries(ctx, ViewTimeseriesFilter{
 			Since:       since,
 			Until:       base.Add(10 * time.Minute),
-			Granularity: ViewGranularityMinute,
+			Granularity: GranularityMinute,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -206,7 +186,7 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		hourBuckets, err := ro.GetViewTimeseries(ctx, ViewTimeseriesFilter{
 			Since:       since,
 			Until:       until,
-			Granularity: ViewGranularityHour,
+			Granularity: GranularityHour,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -223,8 +203,8 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		dayBuckets, err := ro.GetViewTimeseries(ctx, ViewTimeseriesFilter{
 			Since:       since,
 			Until:       until,
-			Granularity: ViewGranularityDay,
-			Status:      intPtr(200),
+			Granularity: GranularityDay,
+			Status:      ptr(200),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -268,8 +248,8 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		filtered, err := ro.GetUserAgents(ctx, ViewStatsFilter{
 			Since:  since,
 			Until:  until,
-			Path:   strPtr("/blog/go-post/"),
-			Status: intPtr(200),
+			Path:   ptr("/blog/go-post/"),
+			Status: ptr(200),
 			Limit:  1,
 		})
 		if err != nil {
@@ -302,8 +282,8 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		directNoCountry, err := ro.ListViews(ctx, ListViewsFilter{
 			Since:    since,
 			Until:    until,
-			Referrer: strPtr(""),
-			Country:  strPtr(""),
+			Referrer: ptr(""),
+			Country:  ptr(""),
 			Limit:    10,
 		})
 		if err != nil {
@@ -316,10 +296,10 @@ func TestViewAnalyticsQueries(t *testing.T) {
 		byRefAndCountry, err := ro.ListViews(ctx, ListViewsFilter{
 			Since:    since,
 			Until:    until,
-			Path:     strPtr("/blog/go-post/"),
-			Referrer: strPtr("news.ycombinator.com"),
-			Country:  strPtr("US"),
-			Status:   intPtr(200),
+			Path:     ptr("/blog/go-post/"),
+			Referrer: ptr("news.ycombinator.com"),
+			Country:  ptr("US"),
+			Status:   ptr(200),
 			Limit:    10,
 		})
 		if err != nil {
@@ -339,15 +319,15 @@ func TestViewFractionalTimeBounds(t *testing.T) {
 		{
 			requestID: "at-10",
 			path:      "/first",
-			userAgent: strPtr("UA-First"),
-			status:    intPtr(200),
+			userAgent: ptr("UA-First"),
+			status:    ptr(200),
 			createdAt: base.Add(10 * time.Second),
 		},
 		{
 			requestID: "at-11",
 			path:      "/second",
-			userAgent: strPtr("UA-Second"),
-			status:    intPtr(200),
+			userAgent: ptr("UA-Second"),
+			status:    ptr(200),
 			createdAt: base.Add(11 * time.Second),
 		},
 	})
@@ -384,7 +364,7 @@ func TestViewFractionalTimeBounds(t *testing.T) {
 	buckets, err := ro.GetViewTimeseries(ctx, ViewTimeseriesFilter{
 		Since:       since,
 		Until:       until,
-		Granularity: ViewGranularityMinute,
+		Granularity: GranularityMinute,
 	})
 	if err != nil {
 		t.Fatal(err)
