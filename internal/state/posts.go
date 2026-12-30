@@ -454,6 +454,16 @@ func listPosts(ctx context.Context, q queryer, o ListPostsOptions) ([]PostMetada
 	return posts, nil
 }
 
+// GetPostStatus returns the status of the post with the given slug.
+// Missing slugs wrap sql.ErrNoRows.
+func (s *Store) GetPostStatus(ctx context.Context, slug string) (PostStatus, error) {
+	var status PostStatus
+	if err := s.db.QueryRowContext(ctx, `SELECT status FROM posts WHERE slug = ?`, slug).Scan(&status); err != nil {
+		return "", fmt.Errorf("get post status: %w", err)
+	}
+	return status, nil
+}
+
 // GetPost returns a post with its tags and assets. Missing slugs wrap sql.ErrNoRows.
 func (s *Store) GetPost(ctx context.Context, slug string) (Post, error) {
 	tx, err := s.db.BeginTx(ctx, nil)

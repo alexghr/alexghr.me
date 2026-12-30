@@ -86,8 +86,6 @@ func (h handler) getViewData(r *http.Request) state.ViewInit {
 		UserAgent: optionalString(r.UserAgent()),
 		Country:   optionalString(country),
 		Path:      r.URL.Path,
-		Query:     r.URL.Query().Encode(),
-		Fragment:  r.URL.Fragment,
 		Referrer:  referrer,
 	}
 }

@@ -9,8 +9,6 @@ import (
 type ViewInit struct {
 	RequestID string
 	Path      string
-	Query     string
-	Fragment  string
 	UserAgent *string
 	Referrer  *string
 	Country   *string

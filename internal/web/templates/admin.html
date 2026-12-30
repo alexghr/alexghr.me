@@ -4,6 +4,36 @@
 <section class="stats">
   <h2>Stats</h2>
   <table>
+    <caption>Reads (last 7 days)</caption>
+    <thead><tr><th scope="col">Metric</th><th scope="col">Value</th></tr></thead>
+    <tbody>
+      <tr><td>Reads</td><td>{{.ReadStats.TotalReads}}</td></tr>
+      <tr><td>Median visible time</td><td>{{.ReadStats.MedianReadTime}}</td></tr>
+      <tr><td>Completion rate (≥75%)</td><td>{{.ReadStats.CompletionRate}}</td></tr>
+    </tbody>
+  </table>
+  <table>
+    <caption>Top 5 read posts</caption>
+    <thead>
+      <tr>
+        <th scope="col">Page</th>
+        <th scope="col" class="num">Reads</th>
+        <th scope="col" class="num">Median time</th>
+        <th scope="col" class="num">Completion</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .ReadStats.Pages}}
+      <tr>
+        <td>{{.Path}}</td>
+        <td class="num">{{.Count}}</td>
+        <td class="num">{{.MedianReadTime}}</td>
+        <td class="num">{{.CompletionRate}}</td>
+      </tr>
+      {{else}}<tr><td colspan="4">No reads yet.</td></tr>{{end}}
+    </tbody>
+  </table>
+  <table>
     <caption>Top 5 pages</caption>
     <thead><tr><th scope="col">Page</th><th scope="col">Views</th></tr></thead>
     <tbody>

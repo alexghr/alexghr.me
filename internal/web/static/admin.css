@@ -27,8 +27,10 @@ form {
 }
 
 .stats th:last-child,
-.stats td:last-child:not([colspan]) {
-  width: 5rem;
+.stats td:last-child:not([colspan]),
+.stats th.num,
+.stats td.num {
+  width: 6.5rem;
   text-align: right;
 }
 

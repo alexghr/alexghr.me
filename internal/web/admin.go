@@ -26,11 +26,26 @@ type adminPost struct {
 	Status state.PostStatus
 }
 
+type adminReadPageStats struct {
+	Path           string
+	Count          int
+	MedianReadTime string
+	CompletionRate string
+}
+
+type adminReadStats struct {
+	TotalReads     int
+	MedianReadTime string
+	CompletionRate string
+	Pages          []adminReadPageStats
+}
+
 type adminPageModel struct {
 	model
-	Posts  []adminPost
-	Assets []adminAsset
-	Stats  state.ViewStats
+	Posts     []adminPost
+	Assets    []adminAsset
+	Stats     state.ViewStats
+	ReadStats adminReadStats
 }
 
 func adminHandler(h handler) http.Handler {
@@ -70,13 +85,24 @@ func (h handler) serveAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UTC()
-	stats, err := h.store.GetViewStats(r.Context(), now.Add(-7*24*time.Hour), now)
+	since := now.Add(-7 * 24 * time.Hour)
+	stats, err := h.store.GetViewStats(r.Context(), since, now)
 	if err != nil {
 		h.requestLogger(r).ErrorContext(r.Context(), "load view stats", "error", err)
 		h.renderError(w, r, "internal server error", http.StatusInternalServerError)
 		return
 	}
-	m := adminPageModel{model: model{InstanceID: h.id, Debug: h.debug}, Stats: stats}
+	readStats, err := h.store.GetReadStats(r.Context(), since, now)
+	if err != nil {
+		h.requestLogger(r).ErrorContext(r.Context(), "load read stats", "error", err)
+		h.renderError(w, r, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	m := adminPageModel{
+		model:     model{InstanceID: h.id, Debug: h.debug},
+		Stats:     stats,
+		ReadStats: buildAdminReadStats(readStats),
+	}
 
 	for _, post := range posts {
 		prefix := ""
@@ -182,4 +208,52 @@ func (h handler) serveUpload(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 		return
 	}
+}
+
+func buildAdminReadStats(stats state.ReadStats) adminReadStats {
+	pages := make([]adminReadPageStats, 0, len(stats.Pages))
+	for _, p := range stats.Pages {
+		pages = append(pages, adminReadPageStats{
+			Path:           p.Path,
+			Count:          p.Count,
+			MedianReadTime: formatReadDuration(p.MedianReadTimeMS),
+			CompletionRate: formatCompletionRate(p.CompletionRate, p.Count),
+		})
+	}
+	return adminReadStats{
+		TotalReads:     stats.TotalReads,
+		MedianReadTime: formatReadDuration(stats.MedianReadTimeMS),
+		CompletionRate: formatCompletionRate(stats.CompletionRate, stats.TotalReads),
+		Pages:          pages,
+	}
+}
+
+func formatReadDuration(ms int) string {
+	if ms <= 0 {
+		return "—"
+	}
+	totalSec := (ms + 500) / 1000
+	if totalSec < 60 {
+		return fmt.Sprintf("%ds", totalSec)
+	}
+	hours := totalSec / 3600
+	mins := (totalSec % 3600) / 60
+	secs := totalSec % 60
+	if hours > 0 {
+		if mins == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	}
+	if secs == 0 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	return fmt.Sprintf("%dm %ds", mins, secs)
+}
+
+func formatCompletionRate(rate float64, count int) string {
+	if count == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.0f%%", rate*100)
 }

@@ -34,6 +34,7 @@ type postModel struct {
 	UpdatedAt     string
 	PublishedTime string
 	ModifiedTime  string
+	TrackReads    bool
 }
 
 func (h handler) servePosts(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +149,7 @@ func (h handler) servePost(onlyPublic bool) http.Handler {
 			UpdatedAt:     updatedAt,
 			PublishedTime: publishedTime,
 			ModifiedTime:  modifiedTime,
+			TrackReads:    onlyPublic,
 		})
 	})
 }

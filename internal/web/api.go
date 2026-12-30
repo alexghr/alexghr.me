@@ -1,17 +1,35 @@
 package web
 
 import (
+	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/alexghr/alexghr.me/internal/state"
 )
+
+const minReadTimeMS = 5_000
+
+func parsePostPath(p string) (string, bool) {
+	rawSlug := strings.TrimSuffix(strings.TrimPrefix(p, "/blog/"), "/")
+	if rawSlug == "" || strings.ContainsAny(rawSlug, "/?#\\") {
+		return "", false
+	}
+	slug, err := url.PathUnescape(rawSlug)
+	if err != nil || slug == "" || strings.ContainsAny(slug, "/?#\\") {
+		return "", false
+	}
+	return slug, true
+}
 
 func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -20,37 +38,71 @@ func (h handler) recordRead(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		logger.Warn("Error reading body", "error", err)
-		h.renderError(w, r, "bad request", 400)
+		h.renderError(w, r, "bad request", http.StatusBadRequest)
 		return
 	}
 
 	var read struct {
-		Path          string  `json:"path"`
-		Query         string  `json:"query"`
-		Fragment      string  `json:"fragment"`
-		ReadTime      int     `json:"readTime"`
-		ScrollPercent float32 `json:"scrollPercent"`
+		Path          string `json:"path"`
+		ReadTime      *int   `json:"readTime"`
+		ScrollPercent *int   `json:"scrollPercent"`
 	}
 
 	if err := json.Unmarshal(body, &read); err != nil {
 		logger.Warn("Error unmarshaling read body", "error", err)
-		h.renderError(w, r, "bad request", 400)
+		h.renderError(w, r, "bad request", http.StatusBadRequest)
+		return
+	}
+
+	slug, ok := parsePostPath(read.Path)
+	if !ok {
+		logger.Warn("Invalid post path in read body", "post_path", read.Path)
+		h.renderError(w, r, "bad request", http.StatusBadRequest)
+		return
+	}
+
+	if read.ReadTime == nil || *read.ReadTime < minReadTimeMS {
+		logger.Warn("Invalid read time in read body", "read_time", read.ReadTime)
+		h.renderError(w, r, "bad request", http.StatusBadRequest)
+		return
+	}
+
+	if read.ScrollPercent == nil || *read.ScrollPercent < 0 || *read.ScrollPercent > 100 {
+		logger.Warn("Invalid scroll percent in read body", "scroll_percent", read.ScrollPercent)
+		h.renderError(w, r, "bad request", http.StatusBadRequest)
+		return
+	}
+
+	status, err := h.store.GetPostStatus(r.Context(), slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		logger.Warn("Unknown post path in read body", "post_path", read.Path)
+		h.renderError(w, r, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		logger.Warn("Error checking post status", "error", err)
+		h.renderError(w, r, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if !status.Public() {
+		logger.Warn("Unpublished post path in read body", "post_path", read.Path, "status", status)
+		h.renderError(w, r, "bad request", http.StatusBadRequest)
 		return
 	}
 
 	readInit := state.ReadInit{ViewInit: h.getViewData(r)}
 	readInit.Path = read.Path
-	readInit.Query = read.Query
-	readInit.Fragment = read.Fragment
-	readInit.ReadTime = read.ReadTime
-	readInit.ScrollPercent = read.ScrollPercent
+	readInit.ReadTime = *read.ReadTime
+	readInit.ScrollPercent = *read.ScrollPercent
 
 	_, err = h.store.InsertRead(r.Context(), readInit)
 	if err != nil {
-		logger.Warn("Error insering read", "error", err)
-		h.renderError(w, r, "internal server error", 500)
+		logger.Warn("Error inserting read", "error", err)
+		h.renderError(w, r, "internal server error", http.StatusInternalServerError)
 		return
 	}
+
+	w.WriteHeader(204)
 }
 
 func (h handler) notifyReload(w http.ResponseWriter, r *http.Request) {
