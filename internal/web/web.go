@@ -92,18 +92,23 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 		logger:    logger,
 	}
 
-	var favicon http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		data, err := fs.ReadFile(staticFS, "favicon.ico")
-		if err != nil {
-			h.renderNotFound(w, r)
-			return
+	serveStaticFile := func(name, contentType string) http.Handler {
+		var fileHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data, err := fs.ReadFile(staticFS, name)
+			if err != nil {
+				h.renderNotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", contentType)
+			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
+		})
+		if !options.Debug {
+			fileHandler = cache(fileHandler, 600*time.Second)
 		}
-		w.Header().Set("Content-Type", "image/x-icon")
-		_, _ = w.Write(data)
-	})
+		return fileHandler
+	}
 	if !options.Debug {
 		static = cache(static, 600*time.Second)
-		favicon = cache(favicon, 600*time.Second)
 	}
 
 	rateLimit := newLeakyBucket(logger,
@@ -119,9 +124,13 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 		return nil, fmt.Errorf("decode draft password: %w", err)
 	}
 
+	appleTouchIcon := serveStaticFile("apple-touch-icon.png", "image/png")
+
 	mux := http.NewServeMux()
 	mux.Handle("/static/", http.StripPrefix("/static/", static))
-	mux.Handle("GET /favicon.ico", favicon)
+	mux.Handle("GET /favicon.ico", serveStaticFile("favicon.ico", "image/x-icon"))
+	mux.Handle("GET /apple-touch-icon.png", appleTouchIcon)
+	mux.Handle("GET /apple-touch-icon-precomposed.png", appleTouchIcon)
 
 	mux.HandleFunc("GET /{$}", h.serveIndex)
 	mux.HandleFunc("GET /blog", redirectWithTrailingSlash)

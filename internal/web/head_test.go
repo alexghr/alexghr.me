@@ -1,9 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"html"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,10 +20,12 @@ import (
 )
 
 type headMetadata struct {
-	Canonical  string
-	MetaNames  map[string]string
-	MetaProps  map[string]string
-	MetaCounts map[string]int
+	Canonical           string
+	AppleTouchIconHref  string
+	AppleTouchIconSizes string
+	MetaNames           map[string]string
+	MetaProps           map[string]string
+	MetaCounts          map[string]int
 }
 
 var (
@@ -54,8 +58,12 @@ func parseHeadMetadata(t *testing.T, body string) headMetadata {
 
 		switch tagName {
 		case "link":
-			if attrs["rel"] == "canonical" {
+			switch attrs["rel"] {
+			case "canonical":
 				md.Canonical = attrs["href"]
+			case "apple-touch-icon":
+				md.AppleTouchIconHref = attrs["href"]
+				md.AppleTouchIconSizes = attrs["sizes"]
 			}
 		case "meta":
 			if name, ok := attrs["name"]; ok {
@@ -165,6 +173,10 @@ func TestHeadMetadataIndexAndBlog(t *testing.T) {
 
 		if md.Canonical != "https://www.alexghr.me/" {
 			t.Errorf("canonical = %q, want %q", md.Canonical, "https://www.alexghr.me/")
+		}
+		if md.AppleTouchIconHref != "/apple-touch-icon.png" || md.AppleTouchIconSizes != "180x180" {
+			t.Errorf("apple-touch-icon = (href=%q, sizes=%q), want (%q, %q)",
+				md.AppleTouchIconHref, md.AppleTouchIconSizes, "/apple-touch-icon.png", "180x180")
 		}
 		if got := md.MetaNames["description"]; got == "" {
 			t.Errorf("meta description is empty")
@@ -332,4 +344,67 @@ func TestHeadMetadataPosts(t *testing.T) {
 		}
 		assertMetaProp(t, md, "og:url", "https://www.alexghr.me/blog/100%25/")
 	})
+}
+
+func TestAppleTouchIcon(t *testing.T) {
+	ctx := context.Background()
+	store, h := setupHeadTestHandler(t, "https://www.alexghr.me")
+
+	var firstBody []byte
+	for _, path := range []string{"/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"} {
+		t.Run("GET "+path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want %d", path, rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get("Content-Type"); got != "image/png" {
+				t.Errorf("Content-Type = %q, want %q", got, "image/png")
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "public, max-age=600" {
+				t.Errorf("Cache-Control = %q, want %q", got, "public, max-age=600")
+			}
+
+			cfg, err := png.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))
+			if err != nil {
+				t.Fatalf("decode PNG from %s: %v", path, err)
+			}
+			if cfg.Width != 180 || cfg.Height != 180 {
+				t.Errorf("PNG dimensions = %dx%d, want 180x180", cfg.Width, cfg.Height)
+			}
+
+			if firstBody == nil {
+				firstBody = append([]byte(nil), rec.Body.Bytes()...)
+			} else if !bytes.Equal(firstBody, rec.Body.Bytes()) {
+				t.Errorf("%s body differs from /apple-touch-icon.png", path)
+			}
+		})
+
+		t.Run("HEAD "+path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("HEAD %s status = %d, want %d", path, rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get("Content-Type"); got != "image/png" {
+				t.Errorf("Content-Type = %q, want %q", got, "image/png")
+			}
+			if rec.Body.Len() != 0 {
+				t.Errorf("HEAD %s returned %d body bytes, want 0", path, rec.Body.Len())
+			}
+		})
+	}
+
+	views, err := store.ListViews(ctx, state.ListViewsFilter{
+		Since: time.Now().Add(-time.Hour),
+		Until: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 0 {
+		t.Errorf("expected apple-touch-icon requests to be excluded from view tracking, got %d views: %+v", len(views), views)
+	}
 }

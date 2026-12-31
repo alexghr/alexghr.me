@@ -171,7 +171,16 @@ func optionalString(value string) *string {
 }
 
 func isInterestingPage(r *http.Request) bool {
-	if slices.Contains([]string{"/rss.xml", "/feed", "/feed/", "/sitemap.xml", "/robots.txt", "/favicon.ico"}, r.URL.Path) {
+	if slices.Contains([]string{
+		"/rss.xml",
+		"/feed",
+		"/feed/",
+		"/sitemap.xml",
+		"/robots.txt",
+		"/favicon.ico",
+		"/apple-touch-icon.png",
+		"/apple-touch-icon-precomposed.png",
+	}, r.URL.Path) {
 		return false
 	}
 
