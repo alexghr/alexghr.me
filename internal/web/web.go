@@ -92,21 +92,6 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 		logger:    logger,
 	}
 
-	serveStaticFile := func(name, contentType string) http.Handler {
-		var fileHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			data, err := fs.ReadFile(staticFS, name)
-			if err != nil {
-				h.renderNotFound(w, r)
-				return
-			}
-			w.Header().Set("Content-Type", contentType)
-			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
-		})
-		if !options.Debug {
-			fileHandler = cache(fileHandler, 600*time.Second)
-		}
-		return fileHandler
-	}
 	if !options.Debug {
 		static = cache(static, 600*time.Second)
 	}
@@ -124,11 +109,11 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 		return nil, fmt.Errorf("decode draft password: %w", err)
 	}
 
-	appleTouchIcon := serveStaticFile("apple-touch-icon.png", "image/png")
+	appleTouchIcon := serveStaticFile(staticFS, "apple-touch-icon.png", "image/png", options.Debug)
 
 	mux := http.NewServeMux()
 	mux.Handle("/static/", http.StripPrefix("/static/", static))
-	mux.Handle("GET /favicon.ico", serveStaticFile("favicon.ico", "image/x-icon"))
+	mux.Handle("GET /favicon.ico", serveStaticFile(staticFS, "favicon.ico", "image/x-icon", options.Debug))
 	mux.Handle("GET /apple-touch-icon.png", appleTouchIcon)
 	mux.Handle("GET /apple-touch-icon-precomposed.png", appleTouchIcon)
 
@@ -169,6 +154,22 @@ func NewHTTPHandler(store *state.Store, logger *slog.Logger, options HandlerOpti
 		result = securityHeaders(result)
 	}
 	return result, nil
+}
+
+func serveStaticFile(staticFS fs.FS, name, contentType string, debug bool) http.Handler {
+	var fileHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := fs.ReadFile(staticFS, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
+	})
+	if !debug {
+		fileHandler = cache(fileHandler, 600*time.Second)
+	}
+	return fileHandler
 }
 
 func redirectWithTrailingSlash(w http.ResponseWriter, r *http.Request) {
