@@ -3,68 +3,80 @@
 
 <section class="stats">
   <h2>Stats</h2>
-  <table>
-    <caption>Reads (last 7 days)</caption>
-    <thead><tr><th scope="col">Metric</th><th scope="col">Value</th></tr></thead>
-    <tbody>
-      <tr><td>Reads</td><td>{{.ReadStats.TotalReads}}</td></tr>
-      <tr><td>Median visible time</td><td>{{.ReadStats.MedianReadTime}}</td></tr>
-      <tr><td>Completion rate (≥75%)</td><td>{{.ReadStats.CompletionRate}}</td></tr>
-    </tbody>
-  </table>
-  <table>
-    <caption>Top 5 read pages</caption>
-    <thead>
-      <tr>
-        <th scope="col">Page</th>
-        <th scope="col" class="num">Reads</th>
-        <th scope="col" class="num">Median time</th>
-        <th scope="col" class="num">Completion</th>
-      </tr>
-    </thead>
-    <tbody>
-      {{range .ReadStats.Pages}}
-      <tr>
-        <td>{{.Path}}</td>
-        <td class="num">{{.Count}}</td>
-        <td class="num">{{.MedianReadTime}}</td>
-        <td class="num">{{.CompletionRate}}</td>
-      </tr>
-      {{else}}<tr><td colspan="4">No reads yet.</td></tr>{{end}}
-    </tbody>
-  </table>
-  <table>
-    <caption>Top 5 pages</caption>
-    <thead><tr><th scope="col">Page</th><th scope="col">Views</th></tr></thead>
-    <tbody>
-      {{range .Stats.Pages}}<tr><td>{{.Value}}</td><td>{{.Count}}</td></tr>
-      {{else}}<tr><td colspan="2">No page views yet.</td></tr>{{end}}
-    </tbody>
-  </table>
-  <table>
-    <caption>Top 5 referrers</caption>
-    <thead><tr><th scope="col">Referrer</th><th scope="col">Views</th></tr></thead>
-    <tbody>
-      {{range .Stats.Referrers}}<tr><td>{{if .Value}}{{.Value}}{{else}}Unknown{{end}}</td><td>{{.Count}}</td></tr>
-      {{else}}<tr><td colspan="2">No page views yet.</td></tr>{{end}}
-    </tbody>
-  </table>
-  <table>
-    <caption>Top 5 countries</caption>
-    <thead><tr><th scope="col">Country</th><th scope="col">Views</th></tr></thead>
-    <tbody>
-      {{range .Stats.Countries}}<tr><td>{{if .Value}}{{.Value}}{{else}}Unknown{{end}}</td><td>{{.Count}}</td></tr>
-      {{else}}<tr><td colspan="2">No page views yet.</td></tr>{{end}}
-    </tbody>
-  </table>
-  <table>
-    <caption>Errors</caption>
-    <thead><tr><th scope="col">Path</th><th scope="col">Errors</th></tr></thead>
-    <tbody>
-      {{range .Stats.Errors}}<tr><td>{{if .Value}}{{.Value}}{{else}}Unknown{{end}}</td><td>{{.Count}}</td></tr>
-      {{else}}<tr><td colspan="2">No errors views yet.</td></tr>{{end}}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <caption>Reads (last 7 days)</caption>
+      <thead><tr><th scope="col">Metric</th><th scope="col">Value</th></tr></thead>
+      <tbody>
+        <tr><td>Reads</td><td>{{.ReadStats.TotalReads}}</td></tr>
+        <tr><td>Median visible time</td><td>{{.ReadStats.MedianReadTime}}</td></tr>
+        <tr><td>Completion rate (≥75%)</td><td>{{.ReadStats.CompletionRate}}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <caption>Top 5 read pages</caption>
+      <thead>
+        <tr>
+          <th scope="col">Page</th>
+          <th scope="col" class="num">Reads</th>
+          <th scope="col" class="num">Median time</th>
+          <th scope="col" class="num">Completion</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .ReadStats.Pages}}
+        <tr>
+          <td>{{.Path}}</td>
+          <td class="num">{{.Count}}</td>
+          <td class="num">{{.MedianReadTime}}</td>
+          <td class="num">{{.CompletionRate}}</td>
+        </tr>
+        {{else}}<tr><td colspan="4">No reads yet.</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <caption>Top 5 pages</caption>
+      <thead><tr><th scope="col">Page</th><th scope="col">Views</th></tr></thead>
+      <tbody>
+        {{range .Stats.Pages}}<tr><td>{{.Value}}</td><td>{{.Count}}</td></tr>
+        {{else}}<tr><td colspan="2">No page views yet.</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <caption>Top 5 referrers</caption>
+      <thead><tr><th scope="col">Referrer</th><th scope="col">Views</th></tr></thead>
+      <tbody>
+        {{range .Stats.Referrers}}<tr><td>{{if .Value}}{{.Value}}{{else}}Unknown{{end}}</td><td>{{.Count}}</td></tr>
+        {{else}}<tr><td colspan="2">No page views yet.</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <caption>Top 5 countries</caption>
+      <thead><tr><th scope="col">Country</th><th scope="col">Views</th></tr></thead>
+      <tbody>
+        {{range .Stats.Countries}}<tr><td>{{if .Value}}{{.Value}}{{else}}Unknown{{end}}</td><td>{{.Count}}</td></tr>
+        {{else}}<tr><td colspan="2">No page views yet.</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <caption>Errors</caption>
+      <thead><tr><th scope="col">Path</th><th scope="col">Errors</th></tr></thead>
+      <tbody>
+        {{range .Stats.Errors}}<tr><td>{{if .Value}}{{.Value}}{{else}}Unknown{{end}}</td><td>{{.Count}}</td></tr>
+        {{else}}<tr><td colspan="2">No errors views yet.</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
 </section>
 
 <section>

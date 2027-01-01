@@ -5,11 +5,18 @@ form {
   margin-block-start: 1rem;
 }
 
+.stats .table-wrap {
+  overflow-x: auto;
+  margin-block: 1.5rem;
+}
+
 .stats table {
   width: 100%;
   border-collapse: collapse;
-  margin-block: 1.5rem;
-  table-layout: fixed;
+}
+
+.stats table:has(th:nth-child(3)) {
+  min-width: 28rem;
 }
 
 .stats caption {
@@ -34,13 +41,15 @@ form {
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--color-muted);
+  white-space: nowrap;
 }
 
 .stats th:last-child,
 .stats td:last-child:not([colspan]),
 .stats th.num,
 .stats td.num {
-  width: 6.5rem;
+  width: 1%;
+  white-space: nowrap;
   text-align: right;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
